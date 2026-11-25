@@ -1,0 +1,6 @@
+START version=0.1.0 os=linux arch=x86_64
+
+thread 'main' (21610) panicked at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-linux-0.3.14/src/linux/platform.rs:381:45:
+Wayland compositor does not provide wl_seat
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+exit=101
