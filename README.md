@@ -19,7 +19,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Phase S (workspace scaffold + CI) merged to `dev`. Wave 1 running: P1 settings, E engine build, SP GPUI spike.
+Merged to `dev`: S (scaffold + CI), P1 (settings). In progress: E (engine build, in review), SP (GPUI spike).
 
 ## Build
 
