@@ -8,8 +8,8 @@ and to modify it and rebuild the executables.
 
 ## What the corresponding source is
 
-1. The unmodified upstream source tarballs, pinned by SHA-256 in
-   `engine/engine.lock.toml`:
+1. The upstream source tarballs, byte-for-byte as published upstream and
+   pinned by SHA-256 in `engine/engine.lock.toml`:
 
    | Component | Tarball | SHA-256 |
    |---|---|---|
@@ -20,9 +20,20 @@ and to modify it and rebuild the executables.
    | Opus 1.6.1 | `opus-1.6.1.tar.gz` | `6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1` |
 
 2. The build script `engine/build-ffmpeg.sh`, which holds every configure flag
-   and the only two build-time adjustments (removing `-force_cpusubtype_ALL`
-   from libvorbis's `configure` on macOS, and replacing LAME's outdated
-   `config.guess`/`config.sub` with libogg's). No source file is patched.
+   and makes the only two changes to the unpacked trees, both in the build
+   system rather than in any C source:
+   - libvorbis: `sed` deletes `-force_cpusubtype_ALL` from the generated
+     `configure` script. This runs on every target, but the flag is only used
+     on macOS, where Apple's current linker rejects it.
+   - LAME: its 2015 `config.guess`/`config.sub` are replaced with the newer
+     copies from the libogg tarball, so current host triples are recognised.
+
+The toolchain runtimes linked into the binaries (musl libc and libgcc on Linux,
+the MinGW-w64 runtime and libgcc on Windows) are under permissive licences or
+the GCC Runtime Library Exception and carry no source obligation; see
+`README.md`. They come from the digest-pinned Alpine 3.24 image (Linux, named in the
+build script) and Ubuntu's `mingw-w64` packages (Windows); the exact package
+versions are recorded in each release's `buildinfo-<triple>.txt`.
 
 ## Where to get it
 
