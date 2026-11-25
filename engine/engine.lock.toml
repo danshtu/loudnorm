@@ -6,16 +6,21 @@
 # Keep this file in the simple `key = "value"` form: build-ffmpeg.sh reads it
 # with awk, not a TOML parser. One key per line, string values in double quotes.
 #
-# To publish a new build: bump `revision`, run engine.yml via workflow_dispatch
-# with publish=true, then copy the hashes from the release's SHA256SUMS asset
-# into the [targets.*] tables below. A published tag is never overwritten.
+# To publish a new build:
+#   1. bump `revision` and `release_tag` (engine-ffmpeg-<version>-r<n>), and
+#      blank every `ffmpeg_sha256` / `ffprobe_sha256` below (set them to ""),
+#      so nothing can install the old binaries under the new tag;
+#   2. run engine.yml via workflow_dispatch with targets=all, publish=true;
+#   3. copy the binary hashes from the release's SHA256SUMS asset into the
+#      [targets.*] tables and commit; the lock-check job then verifies them.
+# A published tag is never overwritten.
 
 schema = 1
 
 [ffmpeg]
 version = "9.1"
-revision = "1"
-release_tag = "engine-ffmpeg-9.1-r1"
+revision = "2"
+release_tag = "engine-ffmpeg-9.1-r2"
 url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
 sha256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 license = "LGPL-2.1-or-later"
@@ -53,29 +58,29 @@ license = "BSD-3-Clause"
 # the binary is built with musl (Linux) or mingw-w64 (Windows).
 # Empty sha256 = not published yet; fetch-engine refuses to install it.
 [targets.x86_64-unknown-linux-gnu]
-built_as = "x86_64-linux-musl, fully static"
+built_as = "x86_64-linux-musl 1.2.6, fully static (static-pie)"
 ffmpeg_asset = "ffmpeg-x86_64-unknown-linux-gnu"
-ffmpeg_sha256 = "cdb943e58084aad13a1aee967030d2de2913739ff614ae71598e37ddf9bf9e0a"
+ffmpeg_sha256 = ""
 ffprobe_asset = "ffprobe-x86_64-unknown-linux-gnu"
-ffprobe_sha256 = "541b9d97e4930070c7ec0dc1f8df1f7025bff00e42eb36f2d4f0470870fc958a"
+ffprobe_sha256 = ""
 
 [targets.x86_64-pc-windows-msvc]
-built_as = "x86_64-w64-mingw32, static libgcc/winpthreads"
+built_as = "x86_64-w64-mingw32 (gcc win32 thread model; no winpthreads), static libgcc, msvcrt"
 ffmpeg_asset = "ffmpeg-x86_64-pc-windows-msvc.exe"
-ffmpeg_sha256 = "a6b71a0d5a24dd74531d4310a0868d52d9b0bd24d3019bbb5545e0be144505bd"
+ffmpeg_sha256 = ""
 ffprobe_asset = "ffprobe-x86_64-pc-windows-msvc.exe"
-ffprobe_sha256 = "799929de073122783091f80b01f1e9348632927a72bccc5aea96dc588de0b8da"
+ffprobe_sha256 = ""
 
 [targets.aarch64-apple-darwin]
 built_as = "arm64-apple-macos11.0"
 ffmpeg_asset = "ffmpeg-aarch64-apple-darwin"
-ffmpeg_sha256 = "63aeb728a5b8b23bb0c10602fedae78acdfc8e95f5e7ef35a380a43dc5d4ad73"
+ffmpeg_sha256 = ""
 ffprobe_asset = "ffprobe-aarch64-apple-darwin"
-ffprobe_sha256 = "2ec6fdf6ceaa87f2f246d3ecde25e74df01a13b06f904dd683637caf91831f58"
+ffprobe_sha256 = ""
 
 [targets.x86_64-apple-darwin]
 built_as = "x86_64-apple-macos11.0 (cross-compiled on arm64)"
 ffmpeg_asset = "ffmpeg-x86_64-apple-darwin"
-ffmpeg_sha256 = "36ab1bcc42c210189269fad80ca2fd2f5445f6c93d8039790140b9621ab0826f"
+ffmpeg_sha256 = ""
 ffprobe_asset = "ffprobe-x86_64-apple-darwin"
-ffprobe_sha256 = "a92daf71bd586a31e5dcc45d87befe1b6f1d33cd35ca5dac13ac1d4a29050497"
+ffprobe_sha256 = ""
