@@ -175,7 +175,7 @@ Default worker count: `clamp(available_parallelism() / 2, 1, 4)` (decision 4). T
 - **Filters:** `loudnorm`, `aresample`, `aformat`, `anull`
 - **Other:** the `null` muxer and the `-progress` support
 
-The built artifacts go to an internal GitHub release, and `engine.lock.toml` records their SHA-256 hashes. `cargo xtask fetch-engine` downloads them and verifies each hash before placing them in `app/src-tauri/binaries/`. A mismatch is a hard failure.
+The built artifacts go to an internal GitHub release, and `engine.lock.toml` records their SHA-256 hashes. `cargo xtask fetch-engine` downloads them and verifies each hash before placing them in `engine/bin/<triple>/` (git-ignored). A mismatch is a hard failure. The UI phase copies them into whatever layout its bundler needs.
 
 **Two-pass invocation:**
 1. **Probe:** `ffprobe -v error -print_format json -show_format -show_streams <in>`. This gives the codec, sample rate, channels, bit depth, bitrate, and duration.
