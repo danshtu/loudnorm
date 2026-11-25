@@ -5,23 +5,11 @@ use std::process::Command;
 
 use crate::{Opts, deps, lock, sha256_file};
 
-const REQUIRED_ENCODERS: [&str; 13] = [
-    "pcm_s16le",
-    "pcm_s24le",
-    "pcm_s32le",
-    "pcm_f32le",
-    "pcm_s16be",
-    "pcm_s24be",
-    "flac",
-    "alac",
-    "aac",
-    "libmp3lame",
-    "libopus",
-    "libvorbis",
-    "wmav2",
-];
-
-const REQUIRED_DECODERS: [&str; 19] = [
+/// Every PCM layout is decoded and encoded, so a lossless source keeps its
+/// exact sample format.
+const PCM: [&str; 14] = [
+    "pcm_u8",
+    "pcm_s8",
     "pcm_s16le",
     "pcm_s16be",
     "pcm_s24le",
@@ -32,15 +20,22 @@ const REQUIRED_DECODERS: [&str; 19] = [
     "pcm_f32be",
     "pcm_f64le",
     "pcm_f64be",
+    "pcm_alaw",
+    "pcm_mulaw",
+];
+
+const ENCODERS: [&str; 7] = [
     "flac",
     "alac",
     "aac",
-    "mp3",
-    "mp3float",
-    "vorbis",
-    "opus",
-    "wmav1",
+    "libmp3lame",
+    "libopus",
+    "libvorbis",
     "wmav2",
+];
+
+const DECODERS: [&str; 9] = [
+    "flac", "alac", "aac", "mp3", "mp3float", "vorbis", "opus", "wmav1", "wmav2",
 ];
 
 const REQUIRED_DEMUXERS: [&str; 8] = ["wav", "aiff", "flac", "mp3", "mov", "aac", "ogg", "asf"];
@@ -49,20 +44,30 @@ const REQUIRED_MUXERS: [&str; 11] = [
     "wav", "aiff", "flac", "mp3", "ipod", "mp4", "adts", "ogg", "opus", "asf", "null",
 ];
 
-const REQUIRED_FILTERS: [&str; 7] = [
+/// All 12 filters from the brief.
+const REQUIRED_FILTERS: [&str; 12] = [
     "loudnorm",
     "aresample",
     "aformat",
     "anull",
+    "abuffer",
+    "abuffersink",
     "volume",
     "sine",
     "anoisesrc",
+    "atrim",
+    "apad",
+    "amix",
 ];
 
 /// Round-trip encodes: (file name, encoder args, codec ffprobe must report).
-const ENCODE_CASES: [(&str, &[&str], &str); 10] = [
+const ENCODE_CASES: [(&str, &[&str], &str); 14] = [
     ("s24.wav", &["-c:a", "pcm_s24le"], "pcm_s24le"),
+    ("u8.wav", &["-c:a", "pcm_u8"], "pcm_u8"),
+    ("alaw.wav", &["-c:a", "pcm_alaw"], "pcm_alaw"),
+    ("f64.wav", &["-c:a", "pcm_f64le"], "pcm_f64le"),
     ("s16.aiff", &["-c:a", "pcm_s16be"], "pcm_s16be"),
+    ("f32be.aiff", &["-c:a", "pcm_f32be"], "pcm_f32be"),
     ("x.flac", &["-c:a", "flac"], "flac"),
     ("alac.m4a", &["-c:a", "alac"], "alac"),
     ("aac.m4a", &["-c:a", "aac", "-b:a", "192k"], "aac"),
@@ -195,8 +200,10 @@ pub fn run(opts: &Opts) -> Result<(), String> {
 
     // 5. Components.
     check_listed(&ffmpeg, "-filters", &REQUIRED_FILTERS)?;
-    check_listed(&ffmpeg, "-encoders", &REQUIRED_ENCODERS)?;
-    check_listed(&ffmpeg, "-decoders", &REQUIRED_DECODERS)?;
+    let encoders: Vec<&str> = PCM.iter().chain(&ENCODERS).copied().collect();
+    let decoders: Vec<&str> = PCM.iter().chain(&DECODERS).copied().collect();
+    check_listed(&ffmpeg, "-encoders", &encoders)?;
+    check_listed(&ffmpeg, "-decoders", &decoders)?;
     check_listed(&ffmpeg, "-demuxers", &REQUIRED_DEMUXERS)?;
     check_listed(&ffmpeg, "-muxers", &REQUIRED_MUXERS)?;
 

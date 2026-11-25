@@ -128,9 +128,11 @@ fn fetch_engine(opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
 
+    // Downloads land in a staging dir next to engine/bin/<triple>/ (same file
+    // system), are hash-checked there, and only then renamed into place.
     let staging = lock::repo_root()
-        .join("target/engine-fetch")
-        .join(&opts.target);
+        .join("engine/bin")
+        .join(format!(".staging-{}", opts.target));
     if staging.exists() {
         std::fs::remove_dir_all(&staging)
             .map_err(|e| format!("cleaning {}: {e}", staging.display()))?;
@@ -159,9 +161,9 @@ fn fetch_engine(opts: &Opts) -> Result<(), String> {
         let got_path = staging.join(b.asset);
         let got = sha256_file(&got_path)?;
         if got != b.sha256 {
-            let _ = std::fs::remove_file(&got_path);
+            let _ = std::fs::remove_dir_all(&staging);
             return Err(format!(
-                "SHA-256 MISMATCH for {}\n  expected {}\n  got      {got}\nThe download was deleted. Do not install this binary.",
+                "SHA-256 MISMATCH for {}\n  expected {}\n  got      {got}\nThe downloads were deleted; nothing was installed.",
                 b.asset, b.sha256
             ));
         }
@@ -170,10 +172,10 @@ fn fetch_engine(opts: &Opts) -> Result<(), String> {
 
     std::fs::create_dir_all(&install).map_err(|e| format!("{}: {e}", install.display()))?;
     for b in &bins {
+        let from = staging.join(b.asset);
         let to = dest(b.name);
-        std::fs::copy(staging.join(b.asset), &to)
-            .map_err(|e| format!("installing {}: {e}", to.display()))?;
-        make_executable(&to)?;
+        make_executable(&from)?;
+        std::fs::rename(&from, &to).map_err(|e| format!("installing {}: {e}", to.display()))?;
         println!("  installed {}", to.display());
     }
     let _ = std::fs::remove_dir_all(&staging);

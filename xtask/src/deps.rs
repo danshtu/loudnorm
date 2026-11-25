@@ -100,50 +100,57 @@ fn otool_libs(exe: &Path) -> Result<Vec<String>, String> {
 }
 
 /// DLL names from a PE32+ image's import and delay-import directories.
-/// Parsed directly so the check runs without `objdump`/`dumpbin`.
+/// Parsed directly so the check runs without `objdump`/`dumpbin`. All offset
+/// arithmetic is checked, so a crafted file yields an error, never a panic.
 pub fn pe_imports(img: &[u8]) -> Result<Vec<String>, String> {
+    const TRUNC: &str = "PE: truncated or malformed";
+    /// Upper bound on import descriptors per directory (real images: < 100).
+    const MAX_DESCRIPTORS: usize = 4096;
+    let add = |a: usize, b: usize| a.checked_add(b).ok_or_else(|| TRUNC.to_owned());
+    let bytes = |o: usize, n: usize| -> Result<&[u8], String> {
+        img.get(o..add(o, n)?).ok_or_else(|| TRUNC.to_owned())
+    };
     let u16_at = |o: usize| -> Result<u16, String> {
-        img.get(o..o + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .ok_or_else(|| "PE: truncated".to_owned())
+        let b = bytes(o, 2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
     };
     let u32_at = |o: usize| -> Result<u32, String> {
-        img.get(o..o + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or_else(|| "PE: truncated".to_owned())
+        let b = bytes(o, 4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
     if img.get(0..2) != Some(b"MZ") {
         return Err("PE: no MZ header".into());
     }
     let pe = u32_at(0x3c)? as usize;
-    if img.get(pe..pe + 4) != Some(b"PE\0\0") {
+    if bytes(pe, 4)? != b"PE\0\0" {
         return Err("PE: no PE signature".into());
     }
-    let coff = pe + 4;
-    let n_sections = u16_at(coff + 2)? as usize;
-    let opt = coff + 20;
-    let opt_size = u16_at(coff + 16)? as usize;
+    let coff = add(pe, 4)?;
+    let n_sections = u16_at(add(coff, 2)?)? as usize;
+    let opt_size = u16_at(add(coff, 16)?)? as usize;
+    let opt = add(coff, 20)?;
     let data_dirs = match u16_at(opt)? {
-        0x20b => opt + 112,
-        0x10b => opt + 96,
+        0x20b => add(opt, 112)?,
+        0x10b => add(opt, 96)?,
         m => return Err(format!("PE: unknown optional header magic {m:#x}")),
     };
-    let sections = opt + opt_size;
+    let sections = add(opt, opt_size)?;
     let rva_to_off = |rva: u32| -> Result<usize, String> {
         for i in 0..n_sections {
-            let s = sections + i * 40;
-            let vsize = u32_at(s + 8)?;
-            let vaddr = u32_at(s + 12)?;
-            let raw_size = u32_at(s + 16)?;
-            let raw_ptr = u32_at(s + 20)?;
-            if rva >= vaddr && rva < vaddr + vsize.max(raw_size) {
-                return Ok((rva - vaddr + raw_ptr) as usize);
+            let s = add(sections, i * 40)?;
+            let vsize = u32_at(add(s, 8)?)?;
+            let vaddr = u32_at(add(s, 12)?)?;
+            let raw_size = u32_at(add(s, 16)?)?;
+            let raw_ptr = u32_at(add(s, 20)?)?;
+            let end = u64::from(vaddr) + u64::from(vsize.max(raw_size));
+            if rva >= vaddr && u64::from(rva) < end {
+                return add(raw_ptr as usize, (rva - vaddr) as usize);
             }
         }
         Err(format!("PE: RVA {rva:#x} not in any section"))
     };
     let c_str = |off: usize| -> Result<String, String> {
-        let rest = img.get(off..).ok_or("PE: truncated")?;
+        let rest = img.get(off..).ok_or(TRUNC)?;
         let end = rest
             .iter()
             .position(|&b| b == 0)
@@ -154,18 +161,18 @@ pub fn pe_imports(img: &[u8]) -> Result<Vec<String>, String> {
     let mut dlls = Vec::new();
     // (data directory index, descriptor size, offset of the name RVA)
     for (dir, desc_size, name_field) in [(1usize, 20usize, 12usize), (13, 32, 4)] {
-        let rva = u32_at(data_dirs + dir * 8)?;
+        let rva = u32_at(add(data_dirs, dir * 8)?)?;
         if rva == 0 {
             continue;
         }
         let mut d = rva_to_off(rva)?;
-        loop {
-            let name_rva = u32_at(d + name_field)?;
+        for _ in 0..MAX_DESCRIPTORS {
+            let name_rva = u32_at(add(d, name_field)?)?;
             if name_rva == 0 {
                 break;
             }
             dlls.push(c_str(rva_to_off(name_rva)?)?);
-            d += desc_size;
+            d = add(d, desc_size)?;
         }
     }
     Ok(dlls)
@@ -193,5 +200,29 @@ mod tests {
     fn pe_parser_rejects_garbage() {
         assert!(pe_imports(b"not a PE file").is_err());
         assert!(pe_imports(b"").is_err());
+    }
+
+    /// Hostile headers: offsets near usize/u32 limits must error, not panic.
+    #[test]
+    fn pe_parser_survives_crafted_headers() {
+        let mut img = vec![0u8; 0x200];
+        img[0..2].copy_from_slice(b"MZ");
+        for e_lfanew in [u32::MAX, u32::MAX - 3, 0x1f0, 0x40] {
+            img[0x3c..0x40].copy_from_slice(&e_lfanew.to_le_bytes());
+            let _ = pe_imports(&img);
+        }
+        // Valid signature, PE32+ magic, huge section count and an import RVA
+        // that wraps when added to a section's address.
+        img[0x40..0x44].copy_from_slice(b"PE\0\0");
+        img[0x46..0x48].copy_from_slice(&u16::MAX.to_le_bytes());
+        img[0x54..0x56].copy_from_slice(&u16::MAX.to_le_bytes());
+        img[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+        let import_dir = 0x58 + 112 + 8;
+        img[import_dir..import_dir + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(pe_imports(&img).is_err());
+        // Byte-by-byte truncations of that image.
+        for n in 0..img.len() {
+            let _ = pe_imports(&img[..n]);
+        }
     }
 }
