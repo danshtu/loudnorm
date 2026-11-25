@@ -1,0 +1,14 @@
+START version=0.1.0 os=linux arch=x86_64
+LOG ERROR gpui_linux::linux::x11::client: Found no xinput mouse pointers.
+LOG WARN gpui::text_system: failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+libEGL warning: DRI3 error: Could not get DRI3 device
+libEGL warning: Ensure your X server supports DRI3 to get accelerated rendering
+DEMO rows=6 dir="/tmp/loudnorm-gpui-spike-demo"
+LOG WARN gpui::text_system: failed to load font Font { family: "monospace", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+APPEARANCE Light
+FIRST_FRAME_MS=1740
+GPU Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 20.1.2, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)" })
+APPEARANCE Light
+ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg version="ffmpeg version 0.0-loudnorm-spike-placeholder (linux x86_64)"
+EXIT after 30s
+exit=0

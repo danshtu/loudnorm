@@ -1,0 +1,62 @@
+## sizes (bytes)
+44055072 target/release/loudnorm-gpui-spike
+343632 target/release/ffmpeg
+16761988 target/packages/loudnorm-gpui-spike_0.1.0_amd64.deb
+16345592 target/packages/loudnorm-gpui-spike_0.1.0_x86_64.AppImage
+## deb info
+ new Debian package, version 2.0.
+ size 16761988 bytes: control archive=573 bytes.
+     312 bytes,    10 lines      control
+     594 bytes,     7 lines      md5sums
+ Package: loudnorm-gpui-spike
+ Version: 0.1.0
+ Architecture: amd64
+ Installed-Size: 43363
+ Maintainer: Loudnorm spike
+ Section: sound
+ Priority: optional
+ Depends: libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1 | libvulkan1
+ Description: Throwaway GPUI spike for Loudnorm (not a release)
+  (none)
+## deb contents
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/bin
+-rwxr-xr-x 0/0        44055072 2026-11-25 22:01 usr/bin/loudnorm-gpui-spike
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/applications
+-rw-r--r-- 0/0             202 2026-11-25 22:01 usr/share/applications/loudnorm-gpui-spike.desktop
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/128x128
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/128x128/apps
+-rw-r--r-- 0/0             459 2026-11-25 22:01 usr/share/icons/hicolor/128x128/apps/loudnorm-gpui-spike.png
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/256x256
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/256x256/apps
+-rw-r--r-- 0/0            1223 2026-11-25 22:01 usr/share/icons/hicolor/256x256/apps/loudnorm-gpui-spike.png
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/32x32
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/32x32/apps
+-rw-r--r-- 0/0             156 2026-11-25 22:01 usr/share/icons/hicolor/32x32/apps/loudnorm-gpui-spike.png
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/512x512
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/share/icons/hicolor/512x512/apps
+-rw-r--r-- 0/0            3671 2026-11-25 22:01 usr/share/icons/hicolor/512x512/apps/loudnorm-gpui-spike.png
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/lib
+drwxr-xr-x 0/0               0 2026-11-25 22:01 usr/lib/loudnorm-gpui-spike
+-rwxr-xr-x 0/0          343632 2026-11-25 22:01 usr/lib/loudnorm-gpui-spike/ffmpeg
+## ldd
+	linux-vdso.so.1 (0x00007f83bb6c8000)
+	libxcb.so.1 => /lib/x86_64-linux-gnu/libxcb.so.1 (0x00007f83bb68b000)
+	libxkbcommon.so.0 => /lib/x86_64-linux-gnu/libxkbcommon.so.0 (0x00007f83bb642000)
+	libxkbcommon-x11.so.0 => /lib/x86_64-linux-gnu/libxkbcommon-x11.so.0 (0x00007f83bb638000)
+	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007f83bb60a000)
+	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007f83b8b17000)
+	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f83b8800000)
+	/lib64/ld-linux-x86-64.so.2 (0x00007f83bb6ca000)
+	libXau.so.6 => /lib/x86_64-linux-gnu/libXau.so.6 (0x00007f83b8b11000)
+	libXdmcp.so.6 => /lib/x86_64-linux-gnu/libXdmcp.so.6 (0x00007f83b8b09000)
+	libxcb-xkb.so.1 => /lib/x86_64-linux-gnu/libxcb-xkb.so.1 (0x00007f83b8aeb000)
+	libbsd.so.0 => /lib/x86_64-linux-gnu/libbsd.so.0 (0x00007f83b8ad5000)
+	libmd.so.0 => /lib/x86_64-linux-gnu/libmd.so.0 (0x00007f83b8ac4000)
+total 360
+drwx------ 2 runner runner   4096 Nov 25 22:01 .
+drwx------ 3 runner runner   4096 Nov 25 22:01 ..
+-rwxr-xr-x 1 runner runner 358640 Nov 25 22:01 ffmpeg
