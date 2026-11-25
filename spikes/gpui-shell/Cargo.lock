@@ -2940,6 +2940,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "gpui-pre-platform",
+ "log",
  "notify-rust",
 ]
 

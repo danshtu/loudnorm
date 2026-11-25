@@ -22,6 +22,12 @@ resources = [{ src = "../target/release/ffmpeg", target = "ffmpeg" }]
 
 [deb]
 section = "sound"
-# From `ldd` on the built binary (see RESULTS.md). Vulkan/GL are loaded at
-# runtime by wgpu; libvulkan1 or Mesa's EGL must be present on the desktop.
-depends = ["libxkbcommon-x11-0", "libxkbcommon0", "libxcb1", "libfreetype6", "libfontconfig1"]
+# Linked (ldd): libxcb, libxkbcommon, libxkbcommon-x11. Loaded at runtime by
+# GPUI/wgpu: libwayland-client (Wayland sessions) and EGL or Vulkan.
+depends = [
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libwayland-client0",
+    "libegl1 | libvulkan1",
+]

@@ -28,6 +28,8 @@ gpui-kit = { version = "=0.11.0" }
 # gpui-kit only forwards `x11`; enable Wayland on the same pinned crate.
 gpui-pre-platform = { version = "=0.3.14", features = ["wayland", "x11"] }
 notify-rust = "=4.19.0"
+# Already in the tree via GPUI; used to print GPUI's own warnings to stderr.
+log = "0.4"
 
 [profile.release]
-strip = "debuginfo"
+strip = true
