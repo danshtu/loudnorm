@@ -1,6 +1,6 @@
 # Brief S: Workspace scaffold and CI
 
-**Profile:** Sonnet 5.5 · **Branch:** `phase-s-scaffold` · **Blocks:** P1, E, SP (they all start from this on `master`)
+**Profile:** Sonnet 5.5 · **Branch:** `phase-s-scaffold` · **Blocks:** P1, E, SP (they all start from this on `dev`)
 
 ## Goal
 
@@ -28,7 +28,7 @@ Read: `docs/briefs/README.md` (rules), build plan §2 (layout) and §6 (CI).
   - **Advisories:** on.
   - **Bans:** `multiple-versions = "warn"`.
 - **`.github/workflows/ci.yml`:**
-  - **Triggers:** `push` to any branch runs a **Linux** job. `pull_request` targeting `master` runs a **matrix** of `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+  - **Triggers:** `push` to any branch runs a **Linux** job. `pull_request` targeting `dev` or `master` runs a **matrix** of `ubuntu-latest`, `macos-latest`, and `windows-latest`.
   - **Steps:** checkout, `dtolnay/rust-toolchain` (reading the pinned toolchain file), `Swatinem/rust-cache`, then `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo nextest run --workspace` (install it with `taiki-e/install-action`).
   - **cargo-deny:** a separate Linux-only job using `EmbarkStudios/cargo-deny-action` with `check licenses advisories bans`.
   - **Limits:** `concurrency` (group by workflow+ref, cancel-in-progress) and `timeout-minutes: 20` on every job.

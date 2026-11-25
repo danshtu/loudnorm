@@ -222,7 +222,7 @@ The phase order and gates are unchanged from the handoff. The **Verify by runnin
 
 ## 6. CI (from Phase 1 on)
 
-`ci.yml` runs on Linux on every push, and on Windows and macOS for pull requests to `master` (the repo is private, so macOS minutes bill at 10× and Windows at 2×; `Swatinem/rust-cache` keeps runs short). It runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo nextest run` (with `xtask fetch-engine` first, so integration tests run against the pinned FFmpeg). It also runs `cargo deny check licenses advisories` to catch GPL or AGPL crates entering the app, plus `npm run check` and `vitest` once the frontend exists. `engine.yml` runs only when `engine/` changes.
+`ci.yml` runs on Linux on every push, and on Windows and macOS for pull requests to `dev` (the integration branch) and `master` (the repo is private, so macOS minutes bill at 10× and Windows at 2×; `Swatinem/rust-cache` keeps runs short). It runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo nextest run` (with `xtask fetch-engine` first, so integration tests run against the pinned FFmpeg). It also runs `cargo deny check licenses advisories` to catch GPL or AGPL crates entering the app, plus `npm run check` and `vitest` once the frontend exists. `engine.yml` runs only when `engine/` changes.
 
 ---
 

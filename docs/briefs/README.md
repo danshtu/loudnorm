@@ -10,8 +10,8 @@ One brief per phase or track. The lead agent writes them; workers follow them. T
 4. **Git:**
    - Work on the branch your workspace was created with.
    - Commit in small logical steps. End each commit message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, or the matching line for your model.
-   - Push, then open a **draft PR to `master`** with `gh pr create --draft`, with the PR body ending in `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-   - **Never merge, never push to `master`, never force-push.**
+   - Push, then open a **draft PR to `dev`** (the integration branch) with `gh pr create --draft`, with the PR body ending in `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+   - **Never merge, never push to `dev` or `master`, never force-push.** Base your branch on `dev`.
 5. **Done means the gate passes when you run it.** Run every gate command in your brief yourself before reporting.
 
 ## Report format (your final message)

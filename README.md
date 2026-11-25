@@ -4,6 +4,10 @@ A small desktop app for Windows, macOS, and Linux that normalizes audio files to
 
 **Stack:** Rust · UI: GPUI or Tauri 2 + Svelte (spike pending) · bundled, pinned LGPL FFmpeg.
 
+## Branches
+
+Phase work lands on `dev` (integration) after its gate passes and an independent review. The owner merges `dev` into `master`.
+
 ## Docs
 
 | File | Purpose |
