@@ -97,6 +97,7 @@ jobs:
           test "$rc" = 0
           grep -q '^FIRST_FRAME_MS=' "$OUT/linux-x11.log"
           grep -q '^ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg' "$OUT/linux-x11.log"
+          if grep -q '^STARTUP_FAILED' "$OUT/linux-x11.log"; then exit 1; fi
 
           # AppImage, extracted (no FUSE on the runner).
           "$RUNNER_TEMP/squashfs-root/AppRun" --exit-after 8 > "$OUT/linux-appimage.log" 2>&1 || true
@@ -125,18 +126,10 @@ jobs:
           export XDG_RUNTIME_DIR=$(mktemp -d)
           chmod 700 "$XDG_RUNTIME_DIR"
 
-          # 1. Plain `weston --backend=headless` has no wl_seat, and GPUI panics
-          #    without one. Record that (expected to fail).
-          weston --backend=headless --renderer=pixman --socket=wayland-0 --idle-time=0 > "$OUT/weston-noseat.log" 2>&1 &
-          w0=$!
-          sleep 3
-          env -u DISPLAY WAYLAND_DISPLAY=wayland-0 timeout 15 loudnorm-gpui-spike --exit-after 5 > "$OUT/linux-wayland-noseat.log" 2>&1 || echo "exit=$?" >> "$OUT/linux-wayland-noseat.log"
-          kill "$w0" || true
-          cat "$OUT/linux-wayland-noseat.log"
-
-          # 2. A compositor with a seat. weston >= 14: headless --fake-seat.
-          #    weston 13 (Ubuntu 24.04) lacks it, so weston runs on its X11
-          #    backend inside Xvfb: still no GPU and no display, but with a seat.
+          # A compositor with a seat (GPUI needs wl_seat; the startup-guard
+          # step below covers compositors without one). weston >= 14:
+          # headless --fake-seat. weston 13 (Ubuntu 24.04) lacks it, so weston
+          # runs on its X11 backend inside Xvfb: still no GPU, but with a seat.
           if weston --help 2>&1 | grep -q -- --fake-seat; then
             mode=headless-fake-seat
             weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
@@ -165,8 +158,11 @@ jobs:
           pkill -f '^Xvfb :98' || true
           cat "$OUT/linux-wayland.log"
           test "$rc" = 0
+          grep -q '^STARTUP backend=wayland' "$OUT/linux-wayland.log"
           grep -q '^FIRST_FRAME_MS=' "$OUT/linux-wayland.log"
           grep -q '^ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg' "$OUT/linux-wayland.log"
+      - name: Startup guard (no display, no seat, no GPU driver -> clear exit, never hang)
+        run: BIN=/usr/bin/loudnorm-gpui-spike OUT="$OUT" ./scripts/linux-startup-guard-test.sh
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -317,6 +313,8 @@ jobs:
           } | Tee-Object -FilePath "$out/windows-cold-start.txt"
           if (-not (Select-String -Path "$out/windows.log" -Pattern '^FIRST_FRAME_MS=' -Quiet)) { throw 'no first frame' }
           if (-not (Select-String -Path "$out/windows.log" -Pattern '^ENGINE ok' -Quiet)) { throw 'engine not found' }
+          $engine = (Select-String -Path "$out/windows.log" -Pattern '^ENGINE ok').Line
+          if ($engine.Contains('\\?\')) { throw "verbatim \\?\ prefix in: $engine" }
       - uses: actions/upload-artifact@v5
         if: always()
         with:
