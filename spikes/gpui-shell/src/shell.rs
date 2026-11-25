@@ -189,6 +189,10 @@ impl ShellView {
             );
         }
         let r = self.queue.add_paths(paths, self.target_lufs());
+        println!(
+            "{source} added={} duplicates={} rejected={}",
+            r.added, r.duplicates, r.rejected
+        );
         let mut parts = Vec::new();
         if r.rejected > 0 {
             parts.push(format!("{} skipped (folders or not audio)", r.rejected));
