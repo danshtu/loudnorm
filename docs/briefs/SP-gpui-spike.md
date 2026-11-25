@@ -16,7 +16,7 @@ Check crates.io for the current crate names and versions, then **pin one exact, 
 
 ## Deliver (only these paths)
 
-- **`spikes/gpui-shell/`:** a standalone crate with its **own** `Cargo.toml` and `Cargo.lock`. It is excluded from the workspace. It contains:
+- **`spikes/gpui-shell/`:** a standalone crate with its **own** `Cargo.toml` and `Cargo.lock`. It is excluded from the workspace. **Create it by hand, not with `cargo new`:** `cargo new` under `spikes/` rewrites the root workspace `members` list, and the root `Cargo.toml` must stay unchanged. Give it an empty `[workspace]` table so it is its own workspace. It contains:
   1. **Main window:** a full-window drop target. It uses OS file drop (`on_drop` with external paths) and shows a hover state while files are dragged over it. It also has a status line ("Target: −14 LUFS · Saving next to originals") and a click-to-browse action using `prompt_for_paths`.
   2. **Queue:** dropping files adds rows that animate through every handoff §4.3 state using timers:
      - Waiting: dimmed
