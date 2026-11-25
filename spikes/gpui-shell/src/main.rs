@@ -27,10 +27,47 @@ use crate::shell::{Options, ShellView};
 
 pub static START: OnceLock<Instant> = OnceLock::new();
 
+/// Minimal logger so GPUI's own `log` warnings and errors (portal failures,
+/// renderer fallbacks) show up on stderr. `SPIKE_LOG=info|debug` for more.
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "LOG {} {}: {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static LOGGER: StderrLog = StderrLog;
+
+fn init_logging() {
+    let level = match std::env::var("SPIKE_LOG").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        Ok("info") => log::LevelFilter::Info,
+        _ => log::LevelFilter::Warn,
+    };
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
 actions!(loudnorm_spike, [Quit]);
 
 fn main() {
     START.get_or_init(Instant::now);
+    init_logging();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
@@ -74,7 +111,7 @@ fn main() {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(760.), px(620.)), cx);
+            let bounds = Bounds::centered(None, size(px(760.), px(690.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(520.), px(420.))),

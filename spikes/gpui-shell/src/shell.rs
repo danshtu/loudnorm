@@ -12,7 +12,6 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, Theme, TitleBar, h_flex, v_flex,
-    window_border,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -355,7 +354,7 @@ impl ShellView {
             self.close_prompt_open = true;
             // Defer: do not open a modal from inside the platform callback.
             cx.defer_in(window, move |_this, window, cx| {
-                let detail = format!("{pending} file(s) are not finished. Closing cancels them.");
+                let detail = format!("Closing cancels {pending} unfinished file(s).");
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     "Files are still processing",
@@ -389,7 +388,7 @@ impl ShellView {
         let theme = cx.theme();
         let target = format!(
             "Target: {} LUFS · Saving next to originals",
-            fmt_lufs(self.target_lufs())
+            fmt_target(self.target_lufs())
         );
         let (engine, engine_ok) = match &self.engine {
             Some(status) => (status.label(), status.is_ok()),
@@ -405,7 +404,8 @@ impl ShellView {
             .child(div().child(target))
             .child(
                 h_flex()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_x_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(
@@ -483,7 +483,7 @@ impl ShellView {
                         .gap_2()
                         .child(
                             div()
-                                .w(px(160.))
+                                .w(px(90.))
                                 .child(Progress::new(("progress", id)).value(*percent as f32)),
                         )
                         .child(format!("Normalizing {percent}%"))
@@ -494,7 +494,7 @@ impl ShellView {
                     } => div()
                         .text_color(theme.success)
                         .child(format!(
-                            "Done · {} LUFS → {} LUFS",
+                            "Done · {} → {} LUFS",
                             fmt_lufs(*before_lufs),
                             fmt_lufs(*after_lufs)
                         ))
@@ -550,7 +550,7 @@ impl ShellView {
 
                 v_flex()
                     .px_3()
-                    .py_2()
+                    .py_1p5()
                     .gap_1()
                     .border_b_1()
                     .border_color(theme.border)
@@ -576,10 +576,17 @@ impl ShellView {
                                             .text_color(theme.muted_foreground)
                                             .truncate()
                                             .child(row.path.display().to_string()),
-                                    )
-                                    .child(div().text_sm().child(state)),
+                                    ),
                             )
-                            .child(actions),
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .w(px(250.))
+                                    .justify_end()
+                                    .text_sm()
+                                    .child(state),
+                            )
+                            .child(h_flex().flex_none().child(actions)),
                     )
                     .when_some(detail, |d, detail| {
                         d.child(
@@ -732,6 +739,12 @@ fn fmt_lufs(v: f32) -> String {
     if v < 0.0 { format!("−{s}") } else { s }
 }
 
+/// Target for the status line: "−14", or "−18.5" when it has a fraction.
+fn fmt_target(v: f32) -> String {
+    let s = fmt_lufs(v);
+    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+}
+
 impl Focusable for ShellView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -796,69 +809,69 @@ impl Render for ShellView {
                 .into_any_element(),
         };
 
-        window_border().child(
-            v_flex()
-                .id("root")
-                .key_context("ShellView")
-                .track_focus(&self.focus)
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                // Transparent until a file drag hovers, so the hover state
-                // does not shift the layout.
-                .border_2()
-                .border_color(gpui_kit::transparent_black())
-                .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                    if this.request_close(window, cx) {
-                        window.remove_window();
-                    }
-                }))
-                // The whole window is a drop target (handoff §3).
-                .drag_over::<ExternalPaths>(|style, paths, _, cx| {
-                    if !HOVER_LOGGED.swap(true, Ordering::Relaxed) {
-                        println!("HOVER paths={}", paths.paths().len());
-                    }
-                    style.border_color(cx.theme().primary)
-                })
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                    HOVER_LOGGED.store(false, Ordering::Relaxed);
-                    this.add_paths(paths.paths(), "DROP", window, cx);
-                }))
-                .child(
-                    TitleBar::new()
-                        .on_close_window(cx.listener(|this, _, window, cx| {
-                            if this.request_close(window, cx) {
-                                window.remove_window();
-                            }
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .justify_between()
-                                .pr_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("Loudnorm"),
-                                )
-                                .child(
-                                    Button::new("toggle-settings")
-                                        .small()
-                                        .ghost()
-                                        .label(if on_settings { "Back" } else { "Settings" })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.screen = match this.screen {
-                                                Screen::Main => Screen::Settings,
-                                                Screen::Settings => Screen::Main,
-                                            };
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-                .child(body)
-                .child(self.status_line(cx)),
-        )
+        // gpui-component's Root already wraps this in `window_border()`
+        // (client-side decorations on Wayland).
+        v_flex()
+            .id("root")
+            .key_context("ShellView")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            // Transparent until a file drag hovers, so the hover state
+            // does not shift the layout.
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.request_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            // The whole window is a drop target (handoff §3).
+            .drag_over::<ExternalPaths>(|style, paths, _, cx| {
+                if !HOVER_LOGGED.swap(true, Ordering::Relaxed) {
+                    println!("HOVER paths={}", paths.paths().len());
+                }
+                style.border_color(cx.theme().primary)
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                HOVER_LOGGED.store(false, Ordering::Relaxed);
+                this.add_paths(paths.paths(), "DROP", window, cx);
+            }))
+            .child(
+                TitleBar::new()
+                    .on_close_window(cx.listener(|this, _, window, cx| {
+                        if this.request_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .justify_between()
+                            .pr_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Loudnorm"),
+                            )
+                            .child(
+                                Button::new("toggle-settings")
+                                    .small()
+                                    .ghost()
+                                    .label(if on_settings { "Back" } else { "Settings" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.screen = match this.screen {
+                                            Screen::Main => Screen::Settings,
+                                            Screen::Settings => Screen::Main,
+                                        };
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(body)
+            .child(self.status_line(cx))
     }
 }
