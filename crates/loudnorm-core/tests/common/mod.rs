@@ -104,7 +104,10 @@ pub mod procs {
                 ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
             );
             let found = sys.processes().values().find(|p| {
-                p.status() != ProcessStatus::Zombie
+                // On Linux sysinfo also lists threads; skip them (a
+                // thread's "parent" is its own process).
+                p.thread_kind().is_none()
+                    && p.status() != ProcessStatus::Zombie
                     && p.cmd().iter().any(|a| a.to_string_lossy().contains(marker))
                     && p.name().to_string_lossy().contains("ffmpeg")
             });
