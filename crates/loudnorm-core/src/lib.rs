@@ -1,5 +1,7 @@
 //! UI-independent core: settings, engine, pipeline, queue.
 
+pub mod settings;
+
 #[cfg(test)]
 mod tests {
     #[test]
