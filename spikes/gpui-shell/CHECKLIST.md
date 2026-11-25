@@ -1,6 +1,6 @@
 # GPUI spike: manual checklist
 
-Run this on your **Mac**, your **Windows 11 VM**, and your **Linux desktop**. On Linux, run it once in a Wayland session and once in an X11 session if you can. It checks what an agent cannot: real file-manager drops, Reveal, notifications, the close prompt, and the settings controls.
+Run this on your **Mac**, your **Windows 11 VM**, and your **Linux desktop**. On Linux, **Wayland is the primary result (D-21)**: run every step in your normal Wayland session (GNOME or KDE), then an X11 session if you can. Wayland forbids synthetic cross-app drags, so the real file-manager drag of non-Latin names on GNOME/KDE Wayland (steps 5–6) can only be done by you. The agent covered weston and Thunar; see `RESULTS.md`. It checks what an agent cannot: real file-manager drops, Reveal, notifications, the close prompt, and the settings controls.
 
 For each step, tick **Pass** or **Fail** in its table and save a screenshot under the name given. Put the screenshots in `spikes/gpui-shell/screenshots/<os>/`, or attach them to the PR. If a step fails, write one line about what you saw.
 
@@ -16,7 +16,7 @@ Download the artifacts from the green `spike.yml` run linked in the PR:
 |---|---|---|
 | macOS (Apple silicon) | `spike-macos` | `Loudnorm GPUI Spike_0.1.0_aarch64.dmg` |
 | Windows 11 x64 | `spike-windows` | `loudnorm-gpui-spike_0.1.0_x64-setup.exe` |
-| Linux x64 | `spike-linux` | `loudnorm-gpui-spike_0.1.0_amd64.deb`, `Loudnorm GPUI Spike_0.1.0_x86_64.AppImage` |
+| Linux x64 | `spike-linux` | `loudnorm-gpui-spike_0.1.0_amd64.deb`, `loudnorm-gpui-spike_0.1.0_x86_64.AppImage` |
 
 GitHub delivers each artifact as a `.zip`; unzip it first.
 
@@ -57,7 +57,7 @@ $d = "$env:USERPROFILE\Desktop\loudnorm test"; New-Item -ItemType Directory -For
 
 **Linux.**
 - Ubuntu/Debian: `sudo apt install ./loudnorm-gpui-spike_0.1.0_amd64.deb`, then start **Loudnorm GPUI Spike** from the app menu, or run `loudnorm-gpui-spike`.
-- Any distro: `chmod +x *.AppImage && ./Loudnorm*.AppImage`. On Ubuntu 24.04 this needs `sudo apt install libfuse2t64`, or run it with `--appimage-extract-and-run`.
+- Any distro: `chmod +x loudnorm-gpui-spike_*.AppImage && ./loudnorm-gpui-spike_*.AppImage`. On Ubuntu 24.04 this needs `sudo apt install libfuse2t64`, or run it with `--appimage-extract-and-run`.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
