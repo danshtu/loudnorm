@@ -1,32 +1,18 @@
-# Loudnorm — Build-It-Yourself Course
+# Loudnorm
 
-A project course for building a cross-platform audio loudness normalizer in Go + Fyne, wrapping FFmpeg's `loudnorm` filter. You write all the code by hand; these docs are your PRD and instructor.
+A small desktop app for Windows, macOS, and Linux that normalizes audio files to a consistent loudness (EBU R128, two-pass FFmpeg `loudnorm`). Drop files on the window; get normalized copies saved next to the originals.
 
-## Order
+**Stack:** Rust · UI: GPUI or Tauri 2 + Svelte (spike pending) · bundled, pinned LGPL FFmpeg.
 
-| # | File | What you build | Est. |
-|---|---|---|---|
-| 0 | `00-PRD.md` | Read first — the authoritative spec | 30 min |
-| 1 | `01-module-setup.md` | Environment + Fyne window + file drop | 1–2 h |
-| 2 | `02-module-config.md` | Preferences: load/save/defaults/tests | 2–3 h |
-| 3 | `03-module-ffmpeg.md` | Subprocess runner + pass-1 JSON parsing | 3–4 h |
-| 4 | `04-module-normalize.md` | Per-file pipeline, errors, output paths | 3–4 h |
-| 5 | `05-module-queue.md` | Worker pool, cancellation, events | 3–4 h |
-| 6 | `06-module-ui.md` | Both screens, all row states | 4–6 h |
-| 7 | `07-module-polish.md` | Notifications, logging, torture tests | 2–3 h |
-| 8 | `08-module-packaging.md` | Bundling, signing, CI releases | 4–8 h |
+## Docs
 
-Total: roughly 25–35 hours. Modules 2–5 are pure backend — fully testable before any UI exists, which is deliberate.
+| File | Purpose |
+|---|---|
+| [`docs/00-agent-handoff.md`](docs/00-agent-handoff.md) | The spec: product, requirements, architecture decisions, phases, acceptance checks. Authoritative. |
+| [`docs/01-rust-build-plan.md`](docs/01-rust-build-plan.md) | Phase 0 result: stack choice, repo layout, core interfaces, per-phase Rust work and gates, open questions. |
+| [`docs/decision-log.md`](docs/decision-log.md) | Every decision not dictated by the spec, with its reason and phase. |
+| `docs/briefs/` | The brief given to each worker agent, one per phase. |
 
-## How to work each module
+## Status
 
-1. Read the module top to bottom before typing anything.
-2. Do the tasks in order; each checkpoint gates the next module.
-3. Answer the 🤔 instructor questions — in writing, even briefly. They target the *why* behind each design decision, which is what transfers to your next project.
-4. When stuck, bring me (Claude) the module number, the task, what you tried, and the error. I'll coach — hints before answers — unless you ask for the solution outright.
-
-## Rules of the course
-
-- **No copy-pasting generated code.** The snippets in the modules are signatures and shapes, not solutions — that's intentional.
-- **Checkpoints are real.** `-race` failures and skipped tests compound; don't carry debt forward.
-- **The PRD wins.** If a module and the PRD ever seem to conflict, the PRD is authoritative — and tell me so I can fix the module.
+Phase 0: engine and core design settled. UI framework (GPUI vs Tauri + Svelte) to be decided by the spike in build plan §1a. No code yet.
