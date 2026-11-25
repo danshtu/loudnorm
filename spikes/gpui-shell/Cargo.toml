@@ -1,0 +1,33 @@
+[package]
+name = "gpui-shell"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Loudnorm-Proprietary"
+description = "Throwaway GPUI spike for Loudnorm (build plan §1a). Not product code."
+default-run = "loudnorm-gpui-spike"
+
+# Standalone: this spike is its own workspace and is excluded from the root one.
+[workspace]
+
+[[bin]]
+name = "loudnorm-gpui-spike"
+path = "src/main.rs"
+
+# Placeholder sidecar, bundled as `ffmpeg[.exe]` (see packaging/).
+[[bin]]
+name = "ffmpeg"
+path = "src/bin/ffmpeg.rs"
+test = false
+
+[dependencies]
+# One lineage, crates.io only. gpui-kit 0.11.0 is Longbridge's component
+# library (formerly gpui-component) and pins gpui-pre =0.3.14, a crates.io
+# snapshot of upstream zed@f126950. The `gpui-fast` fork feature stays off.
+gpui-kit = { version = "=0.11.0" }
+# gpui-kit only forwards `x11`; enable Wayland on the same pinned crate.
+gpui-pre-platform = { version = "=0.3.14", features = ["wayland", "x11"] }
+notify-rust = "=4.19.0"
+
+[profile.release]
+strip = "debuginfo"
