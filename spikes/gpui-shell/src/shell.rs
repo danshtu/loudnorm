@@ -797,6 +797,10 @@ impl Render for ShellView {
                 .size_full()
                 .bg(theme.background)
                 .text_color(theme.foreground)
+                // Transparent until a file drag hovers, so the hover state
+                // does not shift the layout.
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
                 .on_action(cx.listener(|this, _: &Quit, window, cx| {
                     if this.request_close(window, cx) {
                         window.remove_window();
@@ -807,7 +811,7 @@ impl Render for ShellView {
                     if !HOVER_LOGGED.swap(true, Ordering::Relaxed) {
                         println!("HOVER paths={}", paths.paths().len());
                     }
-                    style.border_2().border_color(cx.theme().primary)
+                    style.border_color(cx.theme().primary)
                 })
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                     HOVER_LOGGED.store(false, Ordering::Relaxed);
