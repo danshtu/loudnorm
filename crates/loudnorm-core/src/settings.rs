@@ -31,19 +31,40 @@
 //! | `target` | `{"preset":"streaming"}` (−14 LUFS), `{"preset":"podcast"}` (−16), `{"preset":"broadcast"}` (−23), or `{"preset":"custom","lufs":-18.0}` with `lufs` in −70…−5 |
 //! | `true_peak_dbtp` | Number in −9…0 |
 //! | `loudness_range` | Number in 1…50 |
-//! | `save_location` | `"next_to_original"`, or `{"folder":"<absolute path>"}` |
-//! | `naming` | `{"suffix":"<text>"}`, or `"overwrite_original"`. The suffix is not empty and has no control characters and none of `/ \ : * ? " < > \|` |
+//! | `save_location` | `"next_to_original"`, or `{"folder":"<absolute path>"}` with no NUL character |
+//! | `naming` | `{"suffix":"<text>"}`, or `"overwrite_original"`. See below for valid suffixes |
 //! | `on_conflict` | `"rename_with_counter"`, `"overwrite"`, `"skip"` |
 //! | `output_format` | `"same_as_input"`, `"lossless"` |
 //! | `start_on_drop`, `notify_on_complete`, `defaults_note_dismissed` | `true` or `false` |
+//!
+//! A suffix has at most 64 characters (Unicode scalar values) and is not empty
+//! or only whitespace. It has no control characters, no bidirectional embedding,
+//! override or isolate controls (U+202A…U+202E, U+2066…U+2069), and none of
+//! `/ \ : * ? " < > |`. It does not end with a space or a dot, so it is never
+//! `.` or `..`.
+//!
+//! # Validation
+//!
+//! [`Settings::sanitized`] applies these rules. [`SettingsStore::load`] uses it,
+//! and **callers must use it on changed settings before
+//! [`SettingsStore::save`]**.
 //!
 //! # Loading rules
 //!
 //! Each field is read on its own. A missing field takes its default silently. A
 //! wrong-typed or invalid field takes its default, and an out-of-range number is
 //! clamped; both are reported in [`LoadWarning::ValuesCorrected`]. Unknown keys
-//! are ignored. A file that is not a JSON object is set aside as
-//! `settings.corrupt-<unix-seconds>.json`.
+//! are ignored, including those inside `target`, `naming` and `save_location`.
+//!
+//! A `version` that is not a positive integer (one that fits in 64 bits) is
+//! treated as the current version and reported as corrected. A file with a newer
+//! version is loaded the same way as any other, after being copied to
+//! `settings.v<N>-backup.json`, because the next save drops whatever this build
+//! does not understand.
+//!
+//! A file that is not a JSON object, or is larger than 1 MiB, is renamed to
+//! `settings.corrupt-<unix-seconds>.json` (with `-<counter>` added if needed).
+//! The newest five such backups are kept.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -64,10 +85,17 @@ const CUSTOM_LUFS_RANGE: (f64, f64) = (-70.0, -5.0);
 const TRUE_PEAK_RANGE: (f64, f64) = (-9.0, 0.0);
 const LOUDNESS_RANGE_RANGE: (f64, f64) = (1.0, 50.0);
 const FORBIDDEN_SUFFIX_CHARS: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+const MAX_SUFFIX_CHARS: usize = 64;
+/// The qualifier, organization and application name that locate the config
+/// directory (decision D-11).
+const PROJECT_ID: [&str; 3] = ["io.github", "danshtu", "loudnorm"];
 const FILE_NAME: &str = "settings.json";
+const CORRUPT_PREFIX: &str = "settings.corrupt-";
+const MAX_CORRUPT_BACKUPS: usize = 5;
 /// A real settings file is well under 1 KiB. The cap stops a bogus huge file
 /// from exhausting memory at launch.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const NO_CONFIG_DIR: &str = "no per-user config directory is available";
 
 /// Everything the user can configure (handoff §4.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,6 +133,24 @@ impl Default for Settings {
             notify_on_complete: true,
             defaults_note_dismissed: false,
         }
+    }
+}
+
+impl Settings {
+    /// Brings every value into its allowed range and returns the result with
+    /// the JSON key names of the fields that changed.
+    ///
+    /// Numbers are clamped. A non-finite number, an invalid suffix or an
+    /// invalid folder reverts to its default, and `version` is set to
+    /// [`SCHEMA_VERSION`]. A folder that does not exist is kept.
+    ///
+    /// Call this on changed settings before [`SettingsStore::save`], which does
+    /// not validate them.
+    #[must_use]
+    pub fn sanitized(mut self) -> (Self, Vec<&'static str>) {
+        let mut corrected = Vec::new();
+        sanitize(&mut self, &mut corrected);
+        (self, corrected)
     }
 }
 
@@ -166,7 +212,7 @@ impl From<Target> for TargetRepr {
 
 /// Where normalized copies are written.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "Value")]
 pub enum SaveLocation {
     #[default]
     NextToOriginal,
@@ -174,9 +220,26 @@ pub enum SaveLocation {
     Folder(PathBuf),
 }
 
+// Written by hand because a derived enum rejects an object with extra keys,
+// and a newer version of the app may add some.
+impl TryFrom<Value> for SaveLocation {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::String(name) if name == "next_to_original" => Ok(Self::NextToOriginal),
+            Value::Object(mut map) => match map.remove("folder") {
+                Some(Value::String(path)) => Ok(Self::Folder(path.into())),
+                _ => Err("expected a string `folder`"),
+            },
+            _ => Err("expected \"next_to_original\" or {\"folder\": ...}"),
+        }
+    }
+}
+
 /// How output files are named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "Value")]
 pub enum Naming {
     /// Append this text to the file stem.
     Suffix(String),
@@ -186,6 +249,21 @@ pub enum Naming {
 impl Default for Naming {
     fn default() -> Self {
         Self::Suffix(DEFAULT_SUFFIX.to_owned())
+    }
+}
+
+impl TryFrom<Value> for Naming {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::String(name) if name == "overwrite_original" => Ok(Self::OverwriteOriginal),
+            Value::Object(mut map) => match map.remove("suffix") {
+                Some(Value::String(suffix)) => Ok(Self::Suffix(suffix)),
+                _ => Err("expected a string `suffix`"),
+            },
+            _ => Err("expected \"overwrite_original\" or {\"suffix\": ...}"),
+        }
     }
 }
 
@@ -216,20 +294,31 @@ pub struct LoadOutcome {
 }
 
 /// A problem that [`SettingsStore::load`] recovered from.
+///
+/// The `Display` text is plain language. The `error` and `backup` fields are
+/// detail for the log.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LoadWarning {
-    /// The file was not a JSON object. It was renamed if possible.
+    /// The file was not a JSON object, or was too large to be a settings file.
     #[error("the settings file was damaged, so default settings are in use")]
-    Corrupt,
+    Corrupt {
+        /// Where the file was moved, or `None` if it could not be renamed.
+        backup: Option<PathBuf>,
+        error: String,
+    },
     /// The file exists, or may exist, but could not be read.
     #[error("the settings file could not be read, so default settings are in use")]
-    Unreadable,
+    Unreadable { error: String },
     /// These fields (JSON key names) were clamped or reset to their defaults.
     #[error("some settings were invalid and have been corrected: {}", .0.join(", "))]
     ValuesCorrected(Vec<&'static str>),
-    /// The file was written with this newer schema version.
-    #[error("the settings file is from a newer version of the app (schema version {0})")]
-    NewerVersion(u32),
+    /// The file was written with a newer schema version.
+    #[error("the settings file is from a newer version of the app (schema version {version})")]
+    NewerVersion {
+        version: u64,
+        /// The copy of the file, or `None` if it could not be written.
+        backup: Option<PathBuf>,
+    },
 }
 
 /// Reads and writes the settings file.
@@ -246,7 +335,8 @@ impl SettingsStore {
     /// [`LoadWarning::Unreadable`] and saving fails. Nothing is written to a
     /// guessed location.
     pub fn at_default_location() -> Self {
-        let path = directories::ProjectDirs::from("io.github", "danshtu", "loudnorm")
+        let [qualifier, organization, application] = PROJECT_ID;
+        let path = directories::ProjectDirs::from(qualifier, organization, application)
             .map(|dirs| dirs.config_dir().join(FILE_NAME));
         Self { path }
     }
@@ -261,11 +351,14 @@ impl SettingsStore {
     /// Loads the settings. This never fails: every problem falls back to
     /// defaults and is described in [`LoadOutcome::warnings`].
     ///
-    /// A file that is not a JSON object is also renamed, so that a later save
-    /// does not destroy it.
+    /// This can write to the config directory, on a best-effort basis: a
+    /// damaged file is renamed and a file from a newer version is copied, so
+    /// that a later save does not destroy either.
     pub fn load(&self) -> LoadOutcome {
         let Some(path) = &self.path else {
-            return defaults_with(LoadWarning::Unreadable);
+            return defaults_with(LoadWarning::Unreadable {
+                error: NO_CONFIG_DIR.to_owned(),
+            });
         };
         let bytes = match read_settings_file(path) {
             Ok(bytes) => bytes,
@@ -275,50 +368,49 @@ impl SettingsStore {
                     warnings: Vec::new(),
                 };
             }
-            Err(_) => return defaults_with(LoadWarning::Unreadable),
+            Err(error) => {
+                return defaults_with(LoadWarning::Unreadable {
+                    error: error.to_string(),
+                });
+            }
         };
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return corrupt(path, "the file is larger than 1 MiB".to_owned());
+        }
         // Some Windows editors prepend a byte order mark, which is not JSON.
         let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
         match serde_json::from_slice::<Map<String, Value>>(json) {
-            Ok(map) => from_map(map),
-            Err(_) => {
-                set_aside(path);
-                defaults_with(LoadWarning::Corrupt)
-            }
+            Ok(map) => from_map(map, |version| back_up_newer(path, version, &bytes)),
+            Err(error) => corrupt(path, error.to_string()),
         }
     }
 
     /// Saves the settings, creating the config directory if needed.
+    ///
+    /// This does not validate: **call [`Settings::sanitized`] first.** The one
+    /// exception is a folder path that is not valid Unicode, which JSON cannot
+    /// hold. It is saved as `next_to_original`, as `sanitized` would make it.
     ///
     /// The data goes to a temporary file in the same directory, is synced, and
     /// is then renamed over the old file. A crash leaves either the old file or
     /// the new one. The file is always labelled with [`SCHEMA_VERSION`],
     /// whatever `settings.version` holds.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
-        let path = self.path.as_deref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "no per-user config directory is available",
-            )
-        })?;
-        let dir = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let current = Settings {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_CONFIG_DIR))?;
+        let mut current = Settings {
             version: SCHEMA_VERSION,
             ..settings.clone()
         };
+        if matches!(&current.save_location, SaveLocation::Folder(folder) if folder.to_str().is_none())
+        {
+            current.save_location = SaveLocation::NextToOriginal;
+        }
         let mut json = serde_json::to_vec_pretty(&current)?;
         json.push(b'\n');
-
-        fs::create_dir_all(dir)?;
-        // Dropping the temporary file on any early return deletes it.
-        let mut temp = NamedTempFile::new_in(dir)?;
-        temp.write_all(&json)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
-        Ok(())
+        write_atomically(path, &json)
     }
 }
 
@@ -329,6 +421,14 @@ fn defaults_with(warning: LoadWarning) -> LoadOutcome {
     }
 }
 
+/// Sets a damaged file aside and returns the defaults.
+fn corrupt(path: &Path, error: String) -> LoadOutcome {
+    let backup = set_aside(path);
+    defaults_with(LoadWarning::Corrupt { backup, error })
+}
+
+/// Reads at most one byte more than [`MAX_FILE_BYTES`], so the caller can tell
+/// that a file is too large.
 fn read_settings_file(path: &Path) -> io::Result<Vec<u8>> {
     // Checked before opening: opening a FIFO would block the launch forever.
     if !fs::metadata(path)?.is_file() {
@@ -338,29 +438,128 @@ fn read_settings_file(path: &Path) -> io::Result<Vec<u8>> {
     fs::File::open(path)?
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::other("settings file is too large"));
-    }
     Ok(bytes)
 }
 
-/// Renames a corrupt file out of the way. Best effort: failure is ignored.
-fn set_aside(path: &Path) {
-    let seconds = SystemTime::now()
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// Replaces `path` with `bytes` so that a reader sees the old or new content,
+/// never part of either.
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = parent_dir(path);
+    fs::create_dir_all(dir)?;
+    // Dropping the temporary file on any early return deletes it.
+    let mut temp = NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// On Unix a rename is only durable once the directory holding it is synced;
+/// without this, a power loss could bring back the old file. Best effort,
+/// because the new file is already in place and some filesystems refuse.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    if let Ok(handle) = fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) {}
+
+/// Copies a file from a newer version of the app. Best effort. An earlier copy
+/// of the same version is replaced, so the copy matches what a save would lose.
+fn back_up_newer(path: &Path, version: u64, bytes: &[u8]) -> Option<PathBuf> {
+    let backup = path.with_file_name(format!("settings.v{version}-backup.json"));
+    write_atomically(&backup, bytes).ok()?;
+    Some(backup)
+}
+
+/// The age order of a corrupt-file backup, as (seconds, counter). `None` for
+/// any name this module does not generate.
+fn backup_order(name: &str) -> Option<(u64, u64)> {
+    let stem = name.strip_prefix(CORRUPT_PREFIX)?.strip_suffix(".json")?;
+    let (seconds, counter) = stem.split_once('-').unwrap_or((stem, "0"));
+    let number = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    Some((number(seconds)?, number(counter)?))
+}
+
+fn corrupt_backups(dir: &Path) -> Vec<((u64, u64), PathBuf)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()))
+        .filter_map(|entry| {
+            let order = backup_order(entry.file_name().to_str()?)?;
+            Some((order, entry.path()))
+        })
+        .collect()
+}
+
+/// Renames a corrupt file out of the way and prunes old backups. Best effort:
+/// returns `None` if the file could not be renamed.
+fn set_aside(path: &Path) -> Option<PathBuf> {
+    let dir = parent_dir(path);
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let mut backup = path.with_file_name(format!("settings.corrupt-{seconds}.json"));
-    // Keep an earlier backup made within the same second.
-    let mut counter = 1;
-    while backup.exists() && counter < 100 {
-        backup = path.with_file_name(format!("settings.corrupt-{seconds}-{counter}.json"));
+    // Count up from the highest counter already used this second. Reusing a
+    // pruned name would make the new backup look like the oldest.
+    let mut counter = corrupt_backups(dir)
+        .into_iter()
+        .filter(|((seconds, _), _)| *seconds == now)
+        .map(|((_, counter), _)| u128::from(counter) + 1)
+        .max()
+        .unwrap_or(0);
+    let backup = loop {
+        let name = match counter {
+            0 => format!("{CORRUPT_PREFIX}{now}.json"),
+            _ => format!("{CORRUPT_PREFIX}{now}-{counter}.json"),
+        };
+        let candidate = path.with_file_name(name);
+        // Never rename over an earlier backup.
+        if candidate.symlink_metadata().is_err() {
+            break candidate;
+        }
         counter += 1;
+    };
+    fs::rename(path, &backup).ok()?;
+    prune_corrupt_backups(dir, &backup);
+    Some(backup)
+}
+
+/// Keeps the newest [`MAX_CORRUPT_BACKUPS`] backups. `latest` is always one of
+/// them, even if the clock has gone backwards since the others were made.
+fn prune_corrupt_backups(dir: &Path, latest: &Path) {
+    let mut others = corrupt_backups(dir);
+    others.retain(|(_, path)| path.file_name() != latest.file_name());
+    others.sort_by(|(a, _), (b, _)| b.cmp(a));
+    for (_, path) in others.into_iter().skip(MAX_CORRUPT_BACKUPS - 1) {
+        let _ = fs::remove_file(path);
     }
-    let _ = fs::rename(path, backup);
 }
 
 /// Builds settings field by field, so one bad value cannot discard the others.
-fn from_map(mut map: Map<String, Value>) -> LoadOutcome {
+/// `back_up` is called if the file is from a newer version.
+fn from_map(
+    mut map: Map<String, Value>,
+    back_up: impl FnOnce(u64) -> Option<PathBuf>,
+) -> LoadOutcome {
     fn take<T: DeserializeOwned>(
         map: &mut Map<String, Value>,
         key: &'static str,
@@ -375,15 +574,21 @@ fn from_map(mut map: Map<String, Value>) -> LoadOutcome {
         }
     }
 
-    let newer = map
-        .get("version")
-        .and_then(Value::as_u64)
-        .filter(|&version| version > u64::from(SCHEMA_VERSION))
-        .map(|version| u32::try_from(version).unwrap_or(u32::MAX));
-
-    // `version` stays at SCHEMA_VERSION: it describes what we hold and will save.
+    // `s.version` stays at SCHEMA_VERSION: it describes what we hold and save.
     let mut s = Settings::default();
     let mut corrected = Vec::new();
+    let mut warnings = Vec::new();
+    if let Some(value) = map.remove("version") {
+        match value.as_u64() {
+            Some(version) if version > u64::from(SCHEMA_VERSION) => {
+                let backup = back_up(version);
+                warnings.push(LoadWarning::NewerVersion { version, backup });
+            }
+            Some(1..) => {}
+            _ => corrected.push("version"),
+        }
+    }
+
     let c = &mut corrected;
     take(&mut map, "target", &mut s.target, c);
     take(&mut map, "true_peak_dbtp", &mut s.true_peak_dbtp, c);
@@ -400,24 +605,23 @@ fn from_map(mut map: Map<String, Value>) -> LoadOutcome {
         &mut s.defaults_note_dismissed,
         c,
     );
-    sanitize(&mut s, c);
+    let (settings, out_of_bounds) = s.sanitized();
+    corrected.extend(out_of_bounds);
 
-    let mut warnings = Vec::new();
-    if let Some(version) = newer {
-        warnings.push(LoadWarning::NewerVersion(version));
-    }
     if !corrected.is_empty() {
         warnings.push(LoadWarning::ValuesCorrected(corrected));
     }
-    LoadOutcome {
-        settings: s,
-        warnings,
-    }
+    LoadOutcome { settings, warnings }
 }
 
 /// Brings every value into its allowed range, recording the fields it changed.
 fn sanitize(s: &mut Settings, corrected: &mut Vec<&'static str>) {
     let defaults = Settings::default();
+
+    if s.version != SCHEMA_VERSION {
+        s.version = SCHEMA_VERSION;
+        corrected.push("version");
+    }
 
     if let Target::Custom(lufs) = s.target {
         let fixed = if lufs.is_finite() {
@@ -463,19 +667,34 @@ fn sanitize(s: &mut Settings, corrected: &mut Vec<&'static str>) {
         corrected.push("naming");
     }
 
-    // An empty path is also relative. A missing absolute folder is kept: the
-    // pipeline reports it when it tries to write there.
-    if matches!(&s.save_location, SaveLocation::Folder(path) if !path.is_absolute()) {
+    // A missing folder is kept: the pipeline reports it when it tries to write
+    // there.
+    if matches!(&s.save_location, SaveLocation::Folder(path) if !is_valid_folder(path)) {
         s.save_location = defaults.save_location;
         corrected.push("save_location");
     }
 }
 
+/// An empty path counts as relative.
+fn is_valid_folder(path: &Path) -> bool {
+    path.is_absolute() && path.to_str().is_some_and(|text| !text.contains('\0'))
+}
+
+/// The pipeline builds file names from the suffix.
 fn is_valid_suffix(suffix: &str) -> bool {
-    !suffix.is_empty()
+    // Windows drops trailing dots and spaces from file names. This also rules
+    // out `.` and `..`.
+    !suffix.trim().is_empty()
+        && !suffix.ends_with(['.', ' '])
+        && suffix.chars().count() <= MAX_SUFFIX_CHARS
         && !suffix
             .chars()
-            .any(|c| c.is_control() || FORBIDDEN_SUFFIX_CHARS.contains(&c))
+            .any(|c| c.is_control() || is_bidi_control(c) || FORBIDDEN_SUFFIX_CHARS.contains(&c))
+}
+
+/// Characters that can make a file name display in a misleading order.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -526,6 +745,24 @@ mod tests {
     }
 
     #[test]
+    fn backup_order_only_accepts_generated_names() {
+        assert_eq!(backup_order("settings.corrupt-17.json"), Some((17, 0)));
+        assert_eq!(backup_order("settings.corrupt-17-12.json"), Some((17, 12)));
+        for name in [
+            "settings.json",
+            "settings.corrupt-.json",
+            "settings.corrupt-keep.json",
+            "settings.corrupt-17-.json",
+            "settings.corrupt-17-old.json",
+            "settings.corrupt-+17.json",
+            "settings.corrupt-17.json.bak",
+            "settings.v2-backup.json",
+        ] {
+            assert_eq!(backup_order(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn range_limits_are_inclusive() {
         for (lufs, true_peak, range) in [(-70.0, -9.0, 1.0), (-5.0, 0.0, 50.0)] {
             let original = Settings {
@@ -543,19 +780,27 @@ mod tests {
     }
 
     #[test]
-    fn default_location_is_a_per_user_settings_file() {
-        let path = SettingsStore::at_default_location()
-            .path
-            .expect("the test environment has a home directory");
-        assert!(path.is_absolute());
-        assert!(path.ends_with(Path::new(FILE_NAME)));
-        assert!(path.to_string_lossy().contains("loudnorm"));
+    fn default_location_uses_the_project_identity() {
+        // Linux ignores the qualifier and organization when building the path,
+        // so the constants are pinned as well as the path.
+        assert_eq!(PROJECT_ID, ["io.github", "danshtu", "loudnorm"]);
+        let expected = directories::ProjectDirs::from("io.github", "danshtu", "loudnorm")
+            .expect("the test environment has a home directory")
+            .config_dir()
+            .join("settings.json");
+        assert!(expected.is_absolute());
+        assert_eq!(SettingsStore::at_default_location().path, Some(expected));
     }
 
     #[test]
     fn store_without_a_home_directory_loads_defaults_and_refuses_to_save() {
         let store = SettingsStore { path: None };
-        assert_eq!(store.load(), defaults_with(LoadWarning::Unreadable));
+        assert_eq!(
+            store.load(),
+            defaults_with(LoadWarning::Unreadable {
+                error: NO_CONFIG_DIR.to_owned()
+            })
+        );
         let error = store.save(&Settings::default()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }

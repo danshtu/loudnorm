@@ -56,6 +56,45 @@ fn corrected(outcome: &LoadOutcome) -> &[&'static str] {
     }
 }
 
+/// Asserts that the only warning is `Corrupt`, and returns its backup path.
+fn corrupt_backup(outcome: &LoadOutcome) -> PathBuf {
+    assert_eq!(outcome.settings, Settings::default());
+    match outcome.warnings.as_slice() {
+        [
+            LoadWarning::Corrupt {
+                backup: Some(backup),
+                error,
+            },
+        ] => {
+            assert!(!error.is_empty());
+            backup.clone()
+        }
+        other => panic!("expected only Corrupt with a backup, got {other:?}"),
+    }
+}
+
+fn assert_unreadable(outcome: &LoadOutcome) {
+    assert_eq!(outcome.settings, Settings::default());
+    assert!(
+        matches!(
+            outcome.warnings.as_slice(),
+            [LoadWarning::Unreadable { error }] if !error.is_empty()
+        ),
+        "{:?}",
+        outcome.warnings
+    );
+}
+
+/// The contents of every file in `dir`, sorted.
+fn file_contents(dir: &Path) -> Vec<String> {
+    let mut contents: Vec<String> = file_names(dir)
+        .iter()
+        .map(|name| fs::read_to_string(dir.join(name)).unwrap())
+        .collect();
+    contents.sort();
+    contents
+}
+
 fn file_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -162,25 +201,27 @@ fn save_creates_missing_directories() {
 #[test]
 fn corrupt_files_give_defaults_and_are_backed_up() {
     let deeply_nested = "[".repeat(100_000);
-    let cases: [&[u8]; 9] = [
+    let cases: [&[u8]; 10] = [
         b"",
         b"{\"version\": 1,",
         b"not json",
         b"\xff\xfe\x00\x01",
         b"[1, 2]",
         b"null",
-        // JSON has no spelling for NaN or infinity.
+        // `NaN` is not JSON.
         b"{\"true_peak_dbtp\": NaN}",
+        // `1e999` is valid JSON grammar, but serde_json rejects the whole
+        // document because the number is out of range. This holds for unknown
+        // keys too.
         b"{\"loudness_range\": 1e999}",
+        b"{\"a_future_key\": 1e400}",
         deeply_nested.as_bytes(),
     ];
     for bytes in cases {
         let (dir, path, store) = temp_store();
         fs::write(&path, bytes).unwrap();
 
-        let outcome = store.load();
-        assert_eq!(outcome.settings, Settings::default());
-        assert_eq!(outcome.warnings, [LoadWarning::Corrupt]);
+        let backup = corrupt_backup(&store.load());
 
         let names = file_names(dir.path());
         assert_eq!(names.len(), 1, "{names:?}");
@@ -189,7 +230,8 @@ fn corrupt_files_give_defaults_and_are_backed_up() {
             .and_then(|rest| rest.strip_suffix(".json"))
             .unwrap_or_else(|| panic!("unexpected backup name {}", names[0]));
         assert!(seconds.parse::<u64>().unwrap() > 1_700_000_000);
-        assert_eq!(fs::read(dir.path().join(&names[0])).unwrap(), bytes);
+        assert_eq!(backup, dir.path().join(&names[0]));
+        assert_eq!(fs::read(backup).unwrap(), bytes);
 
         // The bad file is gone, so the next launch is clean.
         assert_eq!(store.load().warnings, []);
@@ -203,12 +245,72 @@ fn repeated_corruption_keeps_every_backup() {
         fs::write(&path, contents).unwrap();
         store.load();
     }
-    let mut backups: Vec<String> = file_names(dir.path())
+    assert_eq!(file_contents(dir.path()), ["first", "second", "third"]);
+}
+
+#[test]
+fn only_the_newest_five_corrupt_backups_are_kept() {
+    // These usually happen within one second, which exercises the counter. The
+    // loop is long enough for counters to reach two digits.
+    let (dir, path, store) = temp_store();
+    for i in 0..14 {
+        fs::write(&path, format!("bad {i:02}")).unwrap();
+        let backup = corrupt_backup(&store.load());
+        assert_eq!(fs::read_to_string(backup).unwrap(), format!("bad {i:02}"));
+    }
+    assert_eq!(
+        file_contents(dir.path()),
+        ["bad 09", "bad 10", "bad 11", "bad 12", "bad 13"]
+    );
+}
+
+#[test]
+fn pruning_goes_by_name_and_leaves_other_files_alone() {
+    let (dir, path, store) = temp_store();
+    let unrelated = [
+        "notes.txt",
+        "settings.corrupt-keep.json",
+        "settings.v2-backup.json",
+    ];
+    // Written newest first, so modification times disagree with the names.
+    let old = [
+        "settings.corrupt-200.json",
+        "settings.corrupt-100-10.json",
+        "settings.corrupt-100-2.json",
+        "settings.corrupt-100.json",
+        "settings.corrupt-99-50.json",
+        "settings.corrupt-9.json",
+    ];
+    for name in old.iter().chain(&unrelated) {
+        fs::write(dir.path().join(name), "x").unwrap();
+    }
+    fs::write(&path, "bad").unwrap();
+    let backup = corrupt_backup(&store.load());
+
+    let mut expected: Vec<String> = old[..4]
         .iter()
-        .map(|name| fs::read_to_string(dir.path().join(name)).unwrap())
+        .chain(&unrelated)
+        .map(|name| (*name).to_owned())
         .collect();
-    backups.sort();
-    assert_eq!(backups, ["first", "second", "third"]);
+    expected.push(backup.file_name().unwrap().to_str().unwrap().to_owned());
+    expected.sort();
+    assert_eq!(file_names(dir.path()), expected);
+}
+
+#[test]
+fn pruning_never_removes_the_backup_just_made() {
+    // Backups dated in the future, as if the clock has since gone backwards.
+    let (dir, path, store) = temp_store();
+    for i in 0..5 {
+        let name = format!("settings.corrupt-{}.json", 99_999_999_990_u64 + i);
+        fs::write(dir.path().join(name), "x").unwrap();
+    }
+    fs::write(&path, "bad").unwrap();
+    let backup = corrupt_backup(&store.load());
+    assert_eq!(fs::read_to_string(backup).unwrap(), "bad");
+    let names = file_names(dir.path());
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert!(!names.contains(&"settings.corrupt-99999999990.json".to_owned()));
 }
 
 #[test]
@@ -222,17 +324,32 @@ fn byte_order_mark_is_accepted() {
 fn a_directory_in_place_of_the_file_is_unreadable() {
     let (_dir, path, store) = temp_store();
     fs::create_dir(&path).unwrap();
-    let outcome = store.load();
-    assert_eq!(outcome.settings, Settings::default());
-    assert_eq!(outcome.warnings, [LoadWarning::Unreadable]);
+    assert_unreadable(&store.load());
     assert!(path.is_dir(), "it must not be renamed as corrupt");
 }
 
 #[test]
-fn an_oversized_file_is_unreadable() {
-    let outcome = load_bytes(&vec![b' '; 2 * 1024 * 1024]);
-    assert_eq!(outcome.settings, Settings::default());
-    assert_eq!(outcome.warnings, [LoadWarning::Unreadable]);
+fn an_oversized_file_is_corrupt_and_backed_up_whole() {
+    let (_dir, path, store) = temp_store();
+    // Valid JSON, so only its size makes it corrupt.
+    let mut bytes = b"{\"start_on_drop\": false}".to_vec();
+    bytes.resize(2 * 1024 * 1024, b' ');
+    fs::write(&path, &bytes).unwrap();
+    let backup = corrupt_backup(&store.load());
+    assert_eq!(fs::read(backup).unwrap(), bytes);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_file_of_exactly_one_mebibyte_is_accepted() {
+    let mut bytes = b"{\"start_on_drop\": false}".to_vec();
+    bytes.resize(1024 * 1024, b' ');
+    let outcome = load_bytes(&bytes);
+    assert!(!outcome.settings.start_on_drop);
+    assert_eq!(outcome.warnings, []);
+
+    bytes.push(b' ');
+    corrupt_backup(&load_bytes(&bytes));
 }
 
 #[test]
@@ -359,13 +476,19 @@ fn unknown_extra_keys_are_ignored() {
 }
 
 #[test]
-fn newer_version_loads_per_field_with_a_warning() {
-    let outcome = load_json(json!({
+fn newer_version_loads_per_field_with_a_warning_and_a_backup() {
+    let (dir, path, store) = temp_store();
+    let original = json!({
         "version": 2,
         "target": {"preset": "podcast"},
         "on_conflict": "a_future_option",
         "a_future_key": true,
-    }));
+    })
+    .to_string();
+    fs::write(&path, &original).unwrap();
+    let backup = dir.path().join("settings.v2-backup.json");
+
+    let outcome = store.load();
     assert_eq!(
         outcome.settings,
         Settings {
@@ -377,30 +500,210 @@ fn newer_version_loads_per_field_with_a_warning() {
     assert_eq!(
         outcome.warnings,
         [
-            LoadWarning::NewerVersion(2),
+            LoadWarning::NewerVersion {
+                version: 2,
+                backup: Some(backup.clone()),
+            },
             LoadWarning::ValuesCorrected(vec!["on_conflict"]),
         ]
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    // Loading again is harmless, and the copy outlives a save.
+    assert_eq!(store.load(), outcome);
+    store.save(&outcome.settings).unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    assert_eq!(
+        file_names(dir.path()),
+        ["settings.json", "settings.v2-backup.json"]
     );
 }
 
 #[test]
-fn a_huge_version_number_saturates() {
-    let outcome = load_json(json!({"version": u64::MAX}));
-    assert_eq!(outcome.warnings, [LoadWarning::NewerVersion(u32::MAX)]);
+fn the_newer_version_backup_follows_the_latest_file() {
+    let (dir, path, store) = temp_store();
+    for contents in [r#"{"version": 3, "a": 1}"#, r#"{"version": 3, "a": 2}"#] {
+        fs::write(&path, contents).unwrap();
+        store.load();
+        let backup = dir.path().join("settings.v3-backup.json");
+        assert_eq!(fs::read_to_string(backup).unwrap(), contents);
+    }
+}
+
+#[test]
+fn a_very_large_version_is_still_newer() {
+    for version in [u64::from(u32::MAX) + 1, u64::MAX] {
+        let outcome = load_json(json!({"version": version}));
+        assert!(
+            matches!(
+                outcome.warnings.as_slice(),
+                [LoadWarning::NewerVersion { version: found, backup: Some(_) }]
+                    if *found == version
+            ),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+}
+
+#[test]
+fn a_version_that_is_not_a_positive_integer_is_corrected() {
+    for version in [
+        "2.0",
+        "1.0",
+        "\"2\"",
+        "null",
+        "0",
+        "-1",
+        "-0",
+        "true",
+        "[2]",
+        "{}",
+        // One more than u64::MAX, and far beyond it.
+        "18446744073709551616",
+        "1e300",
+    ] {
+        let (dir, path, store) = temp_store();
+        fs::write(
+            &path,
+            format!("{{\"version\": {version}, \"start_on_drop\": false}}"),
+        )
+        .unwrap();
+        let outcome = store.load();
+        assert_eq!(corrected(&outcome), ["version"], "{version}");
+        assert_eq!(outcome.settings.version, 1);
+        assert!(!outcome.settings.start_on_drop, "{version}");
+        assert_eq!(file_names(dir.path()), ["settings.json"], "{version}");
+    }
+}
+
+#[test]
+fn the_current_or_a_missing_version_is_silent() {
+    for file in [json!({"version": 1}), json!({})] {
+        let outcome = load_json(file);
+        assert_eq!(outcome.settings, Settings::default());
+        assert_eq!(outcome.warnings, []);
+    }
+}
+
+#[test]
+fn unknown_keys_inside_objects_are_ignored() {
+    let folder = missing_absolute_folder();
+    let outcome = load_json(json!({
+        "target": {"preset": "custom", "lufs": -18.0, "future": 1},
+        "naming": {"suffix": "_x", "future": {"nested": true}},
+        "save_location": {"folder": folder, "future": "y"},
+    }));
+    assert_eq!(outcome.warnings, []);
+    assert_eq!(outcome.settings.target, Target::Custom(-18.0));
+    assert_eq!(outcome.settings.naming, Naming::Suffix("_x".to_owned()));
+    assert_eq!(outcome.settings.save_location, SaveLocation::Folder(folder));
+}
+
+#[test]
+fn objects_without_the_expected_key_fall_back() {
+    for (key, bad) in [
+        ("naming", json!({})),
+        ("naming", json!({"future": "_x"})),
+        ("naming", json!({"suffix": 3})),
+        ("naming", json!(["_x"])),
+        ("naming", json!({"overwrite_original": true})),
+        ("save_location", json!({})),
+        ("save_location", json!({"path": "/tmp"})),
+        ("save_location", json!(["/tmp"])),
+        ("save_location", json!("folder")),
+    ] {
+        let outcome = load_json(json!({ key: bad }));
+        assert_eq!(corrected(&outcome), [key], "{bad}");
+        assert_eq!(outcome.settings, Settings::default(), "{bad}");
+    }
+}
+
+#[test]
+fn sanitized_reports_and_fixes_every_invalid_field() {
+    let invalid = Settings {
+        version: 7,
+        target: Target::Custom(3.0),
+        true_peak_dbtp: f64::NAN,
+        loudness_range: 80.0,
+        save_location: SaveLocation::Folder(PathBuf::from("relative")),
+        naming: Naming::Suffix("../x".to_owned()),
+        start_on_drop: false,
+        ..Settings::default()
+    };
+    let (fixed, fields) = invalid.sanitized();
+    assert_eq!(
+        fields,
+        [
+            "version",
+            "target",
+            "true_peak_dbtp",
+            "loudness_range",
+            "naming",
+            "save_location",
+        ]
+    );
+    assert_eq!(
+        fixed,
+        Settings {
+            target: Target::Custom(-5.0),
+            loudness_range: 50.0,
+            start_on_drop: false,
+            ..Settings::default()
+        }
+    );
+    // A second pass has nothing left to do.
+    assert_eq!(fixed.clone().sanitized(), (fixed, vec![]));
+}
+
+#[test]
+fn sanitized_leaves_valid_settings_alone() {
+    for settings in [Settings::default(), non_default()] {
+        assert_eq!(settings.clone().sanitized(), (settings, vec![]));
+    }
 }
 
 #[test]
 fn invalid_suffixes_revert_to_the_default() {
-    let mut bad = vec![String::new()];
+    let mut bad: Vec<String> = [
+        "", " ", "   ", "\u{a0}", "\u{3000}", ".", "..", "_a.", "_a ", "_a. ",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     for c in [
         '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0', '\n', '\t', '\u{7f}', '\u{85}',
-    ] {
+    ]
+    .into_iter()
+    .chain('\u{202a}'..='\u{202e}')
+    .chain('\u{2066}'..='\u{2069}')
+    {
         bad.push(format!("_a{c}b"));
     }
+    bad.push("a".repeat(65));
+    bad.push("音".repeat(65));
     for suffix in bad {
         let outcome = load_json(json!({"naming": {"suffix": suffix}}));
         assert_eq!(corrected(&outcome), ["naming"], "{suffix:?}");
         assert_eq!(outcome.settings.naming, Naming::default(), "{suffix:?}");
+    }
+}
+
+#[test]
+fn unusual_but_valid_suffixes_are_kept() {
+    let mut good: Vec<String> = [" x", ".x", "...x", "_v1.2", " (loud)"]
+        .map(str::to_owned)
+        .to_vec();
+    // The neighbours of the two bidi control ranges.
+    for c in ['\u{2029}', '\u{202f}', '\u{2065}', '\u{206a}'] {
+        good.push(format!("_a{c}b"));
+    }
+    // The limit counts characters, not bytes.
+    good.push("a".repeat(64));
+    good.push("音".repeat(64));
+    for suffix in good {
+        let outcome = load_json(json!({"naming": {"suffix": suffix}}));
+        assert_eq!(outcome.warnings, [], "{suffix:?}");
+        assert_eq!(outcome.settings.naming, Naming::Suffix(suffix));
     }
 }
 
@@ -411,6 +714,48 @@ fn empty_or_relative_folders_revert_to_next_to_original() {
         assert_eq!(corrected(&outcome), ["save_location"], "{folder:?}");
         assert_eq!(outcome.settings.save_location, SaveLocation::NextToOriginal);
     }
+}
+
+#[test]
+fn a_folder_containing_nul_reverts_to_next_to_original() {
+    let folder = format!("{}\0x", missing_absolute_folder().to_str().unwrap());
+    let outcome = load_json(json!({"save_location": {"folder": folder}}));
+    assert_eq!(corrected(&outcome), ["save_location"]);
+    assert_eq!(outcome.settings.save_location, SaveLocation::NextToOriginal);
+}
+
+/// A folder that is not valid Unicode is corrected, and never stops a save.
+#[cfg(any(unix, windows))]
+fn check_non_unicode_folder(name: std::ffi::OsString) {
+    let folder = std::env::temp_dir().join(name);
+    assert!(folder.is_absolute() && folder.to_str().is_none());
+    let settings = Settings {
+        save_location: SaveLocation::Folder(folder),
+        start_on_drop: false,
+        ..Settings::default()
+    };
+    let expected = Settings {
+        start_on_drop: false,
+        ..Settings::default()
+    };
+    assert_eq!(
+        settings.clone().sanitized(),
+        (expected.clone(), vec!["save_location"])
+    );
+
+    // Even a caller who forgot to sanitize can save.
+    let (_dir, _path, store) = temp_store();
+    store.save(&settings).unwrap();
+    let outcome = store.load();
+    assert_eq!(outcome.settings, expected);
+    assert_eq!(outcome.warnings, []);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_with_an_unpaired_surrogate_is_corrected() {
+    use std::os::windows::ffi::OsStringExt;
+    check_non_unicode_folder(std::ffi::OsString::from_wide(&[0x61, 0xD800]));
 }
 
 #[test]
@@ -446,8 +791,8 @@ fn a_failed_final_rename_leaves_no_temp_file() {
 
 #[cfg(unix)]
 mod unix {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -506,7 +851,14 @@ mod unix {
 
         let outcome = store.load();
         assert_eq!(outcome.settings, Settings::default());
-        assert_eq!(outcome.warnings, [LoadWarning::Corrupt]);
+        assert!(
+            matches!(
+                outcome.warnings.as_slice(),
+                [LoadWarning::Corrupt { backup: None, .. }]
+            ),
+            "{:?}",
+            outcome.warnings
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "garbage");
     }
 
@@ -516,22 +868,28 @@ mod unix {
         store.save(&non_default()).unwrap();
         let _mode = Mode::set(&path, 0o000);
 
-        let outcome = store.load();
-        assert_eq!(outcome.settings, Settings::default());
-        assert_eq!(outcome.warnings, [LoadWarning::Unreadable]);
+        assert_unreadable(&store.load());
     }
 
     #[test]
-    fn a_non_utf8_folder_fails_to_save_and_keeps_the_old_file() {
-        let (dir, _path, store) = temp_store();
-        store.save(&non_default()).unwrap();
-        let settings = Settings {
-            save_location: SaveLocation::Folder(PathBuf::from(OsStr::from_bytes(b"/tmp/\xff"))),
-            ..Settings::default()
-        };
+    fn newer_version_in_a_read_only_dir_loads_without_a_backup() {
+        let (dir, path, store) = temp_store();
+        fs::write(&path, r#"{"version": 2, "start_on_drop": false}"#).unwrap();
+        let _mode = Mode::set(dir.path(), 0o500);
 
-        assert!(store.save(&settings).is_err());
-        assert_eq!(store.load().settings, non_default());
-        assert_eq!(file_names(dir.path()), ["settings.json"]);
+        let outcome = store.load();
+        assert!(!outcome.settings.start_on_drop);
+        assert_eq!(
+            outcome.warnings,
+            [LoadWarning::NewerVersion {
+                version: 2,
+                backup: None
+            }]
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_folder_is_corrected() {
+        check_non_unicode_folder(OsString::from_vec(b"a\xff".to_vec()));
     }
 }
