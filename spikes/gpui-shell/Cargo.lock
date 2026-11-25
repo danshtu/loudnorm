@@ -2938,10 +2938,12 @@ checksum = "f0de0aaa67d6974e0983f6d4ded918b73547db6cb82b61ac2de88576a45b0e81"
 name = "gpui-shell"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "gpui-kit",
  "gpui-pre-platform",
  "log",
  "notify-rust",
+ "wayland-client",
 ]
 
 [[package]]

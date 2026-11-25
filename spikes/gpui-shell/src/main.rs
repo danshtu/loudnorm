@@ -6,16 +6,20 @@
 //! - `--exit-after-first-frame`: quit once the first frame is drawn (cold start).
 //!
 //! Every interesting event is printed to stdout as `KEY ...` so tests and CI
-//! can grep it.
+//! can grep it. Startup failures exit with a message (see `startup.rs`):
+//! 2 = no usable display server, 3 = no window/renderer, 4 = no frame drawn.
 
 // Release builds on Windows are GUI-subsystem (no console window). Logs still
 // reach stdout when it is redirected, as the CI launch test does.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// Every `unsafe` needs `#[expect(unsafe_code, reason)]` and a SAFETY comment.
+#![warn(unsafe_code)]
 
 mod notify;
 mod queue;
 mod shell;
 mod sidecar;
+mod startup;
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -33,7 +37,10 @@ struct StderrLog;
 
 impl log::Log for StderrLog {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::max_level()
+        // GPUI reports notification delivery problems (e.g. macOS permission
+        // denied) at info level; always show those.
+        metadata.level() <= *LOG_LEVEL.get().unwrap_or(&log::LevelFilter::Warn)
+            || (metadata.level() <= log::Level::Info && metadata.target().contains("notification"))
     }
 
     fn log(&self, record: &log::Record) {
@@ -51,6 +58,7 @@ impl log::Log for StderrLog {
 }
 
 static LOGGER: StderrLog = StderrLog;
+static LOG_LEVEL: OnceLock<log::LevelFilter> = OnceLock::new();
 
 fn init_logging() {
     let level = match std::env::var("SPIKE_LOG").as_deref() {
@@ -59,7 +67,10 @@ fn init_logging() {
         _ => log::LevelFilter::Warn,
     };
     if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(level);
+        // The `log` macros filter on max_level first, so let info through and
+        // decide per target in `enabled`.
+        log::set_max_level(level.max(log::LevelFilter::Info));
+        LOG_LEVEL.set(level).ok();
     }
 }
 
@@ -85,10 +96,30 @@ fn main() {
         std::env::consts::ARCH
     );
 
-    application()
-        .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
+    // Decide the display backend before GPUI connects (it panics otherwise).
+    let windowing = startup::preflight();
+    startup::start_watchdog();
+
+    let app = application().with_assets(assets::Assets);
+    #[cfg(target_os = "linux")]
+    let app = match windowing {
+        startup::Windowing::ForceX11 => {
+            let mut env = GraphicalEnvironment::detect();
+            env.wayland_display = None;
+            app.with_windowing(WindowingRequest::Windowed(env))
+        }
+        startup::Windowing::Default => app,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let startup::Windowing::Default = windowing else {
+        unreachable!("only Linux forces a backend")
+    };
+
+    app.run(move |cx: &mut App| {
             init(cx);
+            // AppUserModelID on Windows (GPUI registers it, so toasts work
+            // without a Start-menu shortcut); app name for Linux notifications.
+            cx.set_app_identity(notify::IDENTIFIER, notify::APP_NAME);
 
             let quit_key = if cfg!(target_os = "macos") {
                 "cmd-q"
@@ -139,9 +170,14 @@ fn main() {
                 view
             });
             if let Err(e) = opened {
-                eprintln!("ERROR failed to open window: {e:#}");
-                cx.quit();
-                return;
+                // `cx.quit()` here does not stop the Linux event loop (the
+                // process would hang), so exit directly.
+                startup::fail(
+                    startup::EXIT_NO_WINDOW,
+                    &format!(
+                        "could not open a window: {e:#}. A GPU driver or a software renderer is                          needed (Linux: Mesa Vulkan or EGL; Windows: any D3D11 adapter, WARP                          included; macOS: Metal)."
+                    ),
+                );
             }
             cx.activate(true);
 

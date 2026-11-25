@@ -30,6 +30,13 @@ gpui-pre-platform = { version = "=0.3.14", features = ["wayland", "x11"] }
 notify-rust = "=4.19.0"
 # Already in the tree via GPUI; used to print GPUI's own warnings to stderr.
 log = "0.4"
+# Display paths without the Windows `\\?\` verbatim prefix.
+dunce = "=1.0.5"
+
+# Startup guard: probe the Wayland compositor for wl_seat before GPUI connects
+# (GPUI panics without one). Same version GPUI already pulls in.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "=0.31.15"
 
 [profile.release]
 strip = true
