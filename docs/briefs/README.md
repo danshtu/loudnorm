@@ -14,7 +14,8 @@ One brief per phase or track. The lead agent writes them; workers follow them. T
    - **Never merge, never push to `dev` or `master`, never force-push.** Base your branch on `dev`.
 5. **`unsafe` code:** the workspace sets `unsafe_code = "warn"` and CI uses `-D warnings`. Every `unsafe` block, for example for process control, needs `#[expect(unsafe_code, reason = "...")]` plus a `// SAFETY:` comment, and must be kept as small as possible.
 6. **New dependencies:** each one must pass `cargo deny`. Git dependencies are denied until the lead adds them to `deny.toml`'s `allow-git`. Ask in your report rather than editing that list yourself.
-7. **Done means the gate passes when you run it.** Run every gate command in your brief yourself before reporting.
+7. **Wait for CI in the foreground.** Use `gh pr checks <n> --watch` with a long timeout, and do not end your turn while CI is running. Background listeners cannot wake you once your turn ends, so an ended turn means nobody is watching.
+8. **Done means the gate passes when you run it.** Run every gate command in your brief yourself before reporting.
 
 ## Report format (your final message)
 
