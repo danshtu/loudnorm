@@ -1,0 +1,339 @@
+== gpui-pre 0.3.14 vs zed@f126950
+DIFFERS    gpui-pre vs crates/gpui
+    Files /gpui-pre-0.3.14/src/action.rs and zed/crates/gpui/src/action.rs differ
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui/src/action.rs	2026-11-25 18:04:49.102486194 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-0.3.14/src/action.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,4 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): the `actions!` derive paths are crate-relative.
+       use anyhow::{Context as _, Result};
+       use collections::{HashMap, TypeIdHashMap};
+       pub use gpui_macros::Action;
+      @@ -24,7 +25,7 @@
+       macro_rules! actions {
+           ($namespace:path, [ $( $(#[$attr:meta])* $name:ident),* $(,)? ]) => {
+               $(
+      -            #[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug, gpui::Action)]
+      +            #[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug, $crate::Action)]
+                   #[action(namespace = $namespace)]
+                   $(#[$attr])*
+                   pub struct $name;
+      @@ -32,7 +33,7 @@
+           };
+           ([ $( $(#[$attr:meta])* $name:ident),* $(,)? ]) => {
+               $(
+      -            #[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug, gpui::Action)]
+      +            #[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug, $crate::Action)]
+                   $(#[$attr])*
+                   pub struct $name;
+               )*
+DIFFERS    gpui-pre-apple vs crates/gpui_apple
+    Files /gpui-pre-apple-0.3.14/build.rs and zed/crates/gpui_apple/build.rs differ
+    Only in /gpui-pre-apple-0.3.14: vendor
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui_apple/build.rs	2026-11-25 18:04:49.108389828 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-apple-0.3.14/build.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,4 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): the gpui sources it reads are vendored under `vendor/gpui`.
+       #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
+       
+       fn main() {
+      @@ -102,7 +103,7 @@
+           /// build-script runtime against this crate's manifest dir, so no checkout
+           /// path is baked into a compiled artifact (which corgi rejects).
+           fn find_gpui_crate_dir() -> PathBuf {
+      -        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../gpui")
+      +        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("vendor/gpui")
+           }
+       
+           /// To enable runtime compilation, we need to "stitch" the shaders file with the generated header
+IDENTICAL  gpui-pre-collections vs crates/collections (8 files)
+IDENTICAL  gpui-pre-derive-refineable vs crates/refineable/derive_refineable (6 files)
+IDENTICAL  gpui-pre-http-client vs crates/http_client (7 files)
+IDENTICAL  gpui-pre-ios vs crates/gpui_ios (17 files)
+IDENTICAL  gpui-pre-linux vs crates/gpui_linux (33 files)
+IDENTICAL  gpui-pre-macos vs crates/gpui_macos (17 files)
+DIFFERS    gpui-pre-macros vs crates/gpui_macros
+    Files /gpui-pre-macros-0.3.14/src/gpui_macros.rs and zed/crates/gpui_macros/src/gpui_macros.rs differ
+    Only in /gpui-pre-macros-0.3.14/src: gpui_pre_facade_paths.rs
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui_macros/src/gpui_macros.rs	2026-11-25 18:04:49.111581426 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-macros-0.3.14/src/gpui_macros.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,5 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): the proc-macro entry points resolve gpui through a facade.
+      +mod gpui_pre_facade_paths;
+       mod bench;
+       mod derive_action;
+       mod derive_app_context;
+      @@ -18,6 +20,10 @@
+       /// `Action` derive macro - see the trait documentation for details.
+       #[proc_macro_derive(Action, attributes(action))]
+       pub fn derive_action(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_action(input))
+      +}
+      +
+      +fn __gpui_pre_derive_action(input: TokenStream) -> TokenStream {
+           derive_action::derive_action(input)
+       }
+       
+      @@ -26,6 +32,10 @@
+       /// instead.
+       #[proc_macro]
+       pub fn register_action(ident: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_register_action(ident))
+      +}
+      +
+      +fn __gpui_pre_register_action(ident: TokenStream) -> TokenStream {
+           register_action::register_action(ident)
+       }
+       
+      @@ -33,12 +43,20 @@
+       /// type, wrapping it in a `ViewElement` so it can be used as a child.
+       #[proc_macro_derive(IntoElement)]
+       pub fn derive_into_element(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_into_element(input))
+      +}
+      +
+      +fn __gpui_pre_derive_into_element(input: TokenStream) -> TokenStream {
+           derive_into_element::derive_into_element(input)
+       }
+       
+       #[proc_macro_derive(Render)]
+       #[doc(hidden)]
+       pub fn derive_render(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_render(input))
+      +}
+      +
+      +fn __gpui_pre_derive_render(input: TokenStream) -> TokenStream {
+           derive_render::derive_render(input)
+       }
+       
+      @@ -57,6 +75,10 @@
+       /// ```
+       #[proc_macro_derive(AppContext, attributes(app))]
+       pub fn derive_app_context(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_app_context(input))
+      +}
+      +
+      +fn __gpui_pre_derive_app_context(input: TokenStream) -> TokenStream {
+           derive_app_context::derive_app_context(input)
+       }
+       
+      @@ -90,6 +112,10 @@
+       /// ```
+       #[proc_macro_derive(VisualContext, attributes(window, app))]
+       pub fn derive_visual_context(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_visual_context(input))
+      +}
+      +
+      +fn __gpui_pre_derive_visual_context(input: TokenStream) -> TokenStream {
+           derive_visual_context::derive_visual_context(input)
+       }
+       
+      @@ -97,54 +123,90 @@
+       #[proc_macro]
+       #[doc(hidden)]
+       pub fn style_helpers(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_style_helpers(input))
+      +}
+      +
+      +fn __gpui_pre_style_helpers(input: TokenStream) -> TokenStream {
+           styles::style_helpers(input)
+       }
+       
+       /// Generates methods for visibility styles.
+       #[proc_macro]
+       pub fn visibility_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_visibility_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_visibility_style_methods(input: TokenStream) -> TokenStream {
+           styles::visibility_style_methods(input)
+       }
+       
+       /// Generates methods for margin styles.
+       #[proc_macro]
+       pub fn margin_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_margin_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_margin_style_methods(input: TokenStream) -> TokenStream {
+           styles::margin_style_methods(input)
+       }
+       
+       /// Generates methods for padding styles.
+       #[proc_macro]
+       pub fn padding_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_padding_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_padding_style_methods(input: TokenStream) -> TokenStream {
+           styles::padding_style_methods(input)
+       }
+       
+       /// Generates methods for position styles.
+       #[proc_macro]
+       pub fn position_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_position_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_position_style_methods(input: TokenStream) -> TokenStream {
+           styles::position_style_methods(input)
+       }
+       
+       /// Generates methods for overflow styles.
+       #[proc_macro]
+       pub fn overflow_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_overflow_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_overflow_style_methods(input: TokenStream) -> TokenStream {
+           styles::overflow_style_methods(input)
+       }
+       
+       /// Generates methods for cursor styles.
+       #[proc_macro]
+       pub fn cursor_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_cursor_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_cursor_style_methods(input: TokenStream) -> TokenStream {
+           styles::cursor_style_methods(input)
+       }
+       
+       /// Generates methods for border styles.
+       #[proc_macro]
+       pub fn border_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_border_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_border_style_methods(input: TokenStream) -> TokenStream {
+           styles::border_style_methods(input)
+       }
+       
+       /// Generates methods for box shadow styles.
+       #[proc_macro]
+       pub fn box_shadow_style_methods(input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_box_shadow_style_methods(input))
+      +}
+      +
+      +fn __gpui_pre_box_shadow_style_methods(input: TokenStream) -> TokenStream {
+           styles::box_shadow_style_methods(input)
+       }
+       
+      @@ -187,6 +249,10 @@
+       /// - `ITERATIONS`: forces the value of the `iterations` argument
+       #[proc_macro_attribute]
+       pub fn test(args: TokenStream, function: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_test(args, function))
+      +}
+      +
+      +fn __gpui_pre_test(args: TokenStream, function: TokenStream) -> TokenStream {
+           test::test(args, function)
+       }
+       
+      @@ -220,6 +286,10 @@
+       /// feature, since the generated code references all three.
+       #[proc_macro_attribute]
+       pub fn bench(args: TokenStream, function: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_bench(args, function))
+      +}
+      +
+      +fn __gpui_pre_bench(args: TokenStream, function: TokenStream) -> TokenStream {
+           bench::bench(args, function)
+       }
+       
+      @@ -293,6 +363,10 @@
+       /// [`Strategy`]: https://docs.rs/proptest/latest/proptest/strategy/trait.Strategy.html
+       #[proc_macro_attribute]
+       pub fn property_test(args: TokenStream, function: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_property_test(args, function))
+      +}
+      +
+      +fn __gpui_pre_property_test(args: TokenStream, function: TokenStream) -> TokenStream {
+           property_test::test(args.into(), function.into()).into()
+       }
+       
+      @@ -315,6 +389,11 @@
+       #[cfg(any(feature = "inspector", debug_assertions))]
+       #[proc_macro_attribute]
+       pub fn derive_inspector_reflection(_args: TokenStream, input: TokenStream) -> TokenStream {
+      +    gpui_pre_facade_paths::rewrite(__gpui_pre_derive_inspector_reflection(_args, input))
+      +}
+      +
+      +#[cfg(any(feature = "inspector", debug_assertions))]
+      +fn __gpui_pre_derive_inspector_reflection(_args: TokenStream, input: TokenStream) -> TokenStream {
+           derive_inspector_reflection::derive_inspector_reflection(_args, input)
+       }
+       
+IDENTICAL  gpui-pre-platform vs crates/gpui_platform (10 files)
+IDENTICAL  gpui-pre-refineable vs crates/refineable (6 files)
+IDENTICAL  gpui-pre-scheduler vs crates/scheduler (10 files)
+IDENTICAL  gpui-pre-shared-string vs crates/gpui_shared_string (6 files)
+IDENTICAL  gpui-pre-sum-tree vs crates/sum_tree (9 files)
+IDENTICAL  gpui-pre-util vs crates/gpui_util (7 files)
+DIFFERS    gpui-pre-web vs crates/gpui_web
+    Only in zed/crates/gpui_web: examples
+DIFFERS    gpui-pre-wgpu vs crates/gpui_wgpu
+    Files /gpui-pre-wgpu-0.3.14/src/wgpu_atlas.rs and zed/crates/gpui_wgpu/src/wgpu_atlas.rs differ
+    Files /gpui-pre-wgpu-0.3.14/src/wgpu_context.rs and zed/crates/gpui_wgpu/src/wgpu_context.rs differ
+    Files /gpui-pre-wgpu-0.3.14/src/wgpu_renderer.rs and zed/crates/gpui_wgpu/src/wgpu_renderer.rs differ
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui_wgpu/src/wgpu_atlas.rs	2026-11-25 18:04:49.113598879 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-wgpu-0.3.14/src/wgpu_atlas.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,4 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+       use anyhow::{Context as _, Result};
+       use etagere::{BucketedAtlasAllocator, size2};
+       use gpui::{
+      @@ -426,7 +427,6 @@
+                           memory_hints: wgpu::MemoryHints::MemoryUsage,
+                           trace: wgpu::Trace::Off,
+                           experimental_features: wgpu::ExperimentalFeatures::disabled(),
+      -                    default_queue: wgpu::QueueDescriptor::default(),
+                       })
+                       .await
+                       .map_err(|error| anyhow::anyhow!("failed to request device: {error}"))?;
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui_wgpu/src/wgpu_context.rs	2026-11-25 18:04:49.113598879 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-wgpu-0.3.14/src/wgpu_context.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,4 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+       #[cfg(not(target_family = "wasm"))]
+       use crate::{WgpuRenderer, WgpuSurfaceConfig};
+       #[cfg(not(target_family = "wasm"))]
+      @@ -475,7 +476,6 @@
+                       memory_hints: wgpu::MemoryHints::MemoryUsage,
+                       trace: wgpu::Trace::Off,
+                       experimental_features: wgpu::ExperimentalFeatures::disabled(),
+      -                default_queue: wgpu::QueueDescriptor::default(),
+                   })
+                   .await
+                   .map_err(|e| anyhow::anyhow!("Failed to create wgpu device: {e}"))?;
+      --- /tmp/tmp.IHDUOViByU/zed/crates/gpui_wgpu/src/wgpu_renderer.rs	2026-11-25 18:04:49.113598879 -0500
+      +++ /home/theo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-wgpu-0.3.14/src/wgpu_renderer.rs	2006-07-23 21:21:28.000000000 -0400
+      @@ -1,3 +1,4 @@
+      +// Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+       use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+       use anyhow::{Context as _, Result};
+       use bytemuck::{Pod, Zeroable};
+      @@ -407,7 +408,7 @@
+                       surface_caps
+                           .formats
+                           .iter()
+      -                    .find(|format| !format.has_srgb_suffix())
+      +                    .find(|format| !format.is_srgb())
+                           .copied()
+                   })
+                   .or_else(|| surface_caps.formats.first().copied())
+IDENTICAL  gpui-pre-windows vs crates/gpui_windows (28 files)
+IDENTICAL  gpui-pre-ztracing vs crates/ztracing (8 files)
+IDENTICAL  gpui-pre-ztracing-macro vs crates/ztracing_macro (6 files)
+IDENTICAL  gpui-pre-apple vendor/gpui/src/color.rs == crates/gpui/src
+IDENTICAL  gpui-pre-apple vendor/gpui/src/geometry.rs == crates/gpui/src
+IDENTICAL  gpui-pre-apple vendor/gpui/src/platform.rs == crates/gpui/src
+IDENTICAL  gpui-pre-apple vendor/gpui/src/scene.rs == crates/gpui/src
+IDENTICAL  gpui-pre-apple vendor/gpui/src/window.rs == crates/gpui/src
+== gpui-kit 0.11.0 crates vs longbridge/gpui-kit@e97fe43
+IDENTICAL  gpui-kit vs crates/kit (60 files)
+DIFFERS    gpui-component vs crates/component
+    Only in /gpui-component-0.11.0: README.md
+IDENTICAL  gpui-component-macros vs crates/component-macros (9 files)
+DIFFERS    gpui-base vs crates/base
+    Only in kit/crates/base: examples
+IDENTICAL  gpui-kit-assets vs crates/assets (1849 files)
