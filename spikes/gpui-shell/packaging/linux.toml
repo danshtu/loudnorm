@@ -1,0 +1,27 @@
+# cargo-packager config for Linux (.deb and .AppImage).
+# Run from spikes/gpui-shell after `cargo build --release`:
+#   cargo packager -c packaging/linux.toml
+# Paths are relative to this file (cargo-packager changes into this directory).
+name = "loudnorm-gpui-spike"
+product-name = "Loudnorm GPUI Spike"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm.spike"
+description = "Throwaway GPUI spike for Loudnorm (not a release)"
+authors = ["Loudnorm spike"]
+category = "Utility"
+formats = ["deb", "appimage"]
+out-dir = "../target/packages"
+binaries-dir = "../target/release"
+binaries = [{ path = "loudnorm-gpui-spike", main = true }]
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png"]
+
+# The sidecar goes to <prefix>/lib/loudnorm-gpui-spike/ffmpeg, not
+# /usr/bin/ffmpeg, which would clash with the distro's ffmpeg package.
+# The deb and the AppImage share this layout.
+resources = [{ src = "../target/release/ffmpeg", target = "ffmpeg" }]
+
+[deb]
+section = "sound"
+# From `ldd` on the built binary (see RESULTS.md). Vulkan/GL are loaded at
+# runtime by wgpu; libvulkan1 or Mesa's EGL must be present on the desktop.
+depends = ["libxkbcommon-x11-0", "libxkbcommon0", "libxcb1", "libfreetype6", "libfontconfig1"]

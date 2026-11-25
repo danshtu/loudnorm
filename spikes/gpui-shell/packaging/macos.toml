@@ -1,0 +1,21 @@
+# cargo-packager config for macOS (.app inside a .dmg), arm64.
+# CI copies target/release/ffmpeg to packaging/bin/ffmpeg-aarch64-apple-darwin
+# first, then runs:  cargo packager -c packaging/macos.toml
+name = "loudnorm-gpui-spike"
+product-name = "Loudnorm GPUI Spike"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm.spike"
+description = "Throwaway GPUI spike for Loudnorm (not a release)"
+authors = ["Loudnorm spike"]
+category = "Utility"
+formats = ["dmg"]
+out-dir = "../target/packages"
+binaries-dir = "../target/release"
+binaries = [{ path = "loudnorm-gpui-spike", main = true }]
+icons = ["icons/512x512.png"]
+# Sidecar lands in Contents/MacOS/ffmpeg, next to the main binary, so a
+# signing identity also signs it (decision 11).
+external-binaries = ["bin/ffmpeg"]
+
+[macos]
+minimum-system-version = "13.0"

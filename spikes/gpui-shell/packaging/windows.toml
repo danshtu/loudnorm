@@ -1,0 +1,23 @@
+# cargo-packager config for Windows (NSIS .exe installer), x64.
+# CI copies target/release/ffmpeg.exe to
+# packaging/bin/ffmpeg-x86_64-pc-windows-msvc.exe first, then runs:
+#   cargo packager -c packaging/windows.toml
+name = "loudnorm-gpui-spike"
+product-name = "Loudnorm GPUI Spike"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm.spike"
+description = "Throwaway GPUI spike for Loudnorm (not a release)"
+authors = ["Loudnorm spike"]
+category = "Utility"
+formats = ["nsis"]
+out-dir = "../target/packages"
+binaries-dir = "../target/release"
+binaries = [{ path = "loudnorm-gpui-spike", main = true }]
+icons = ["icons/32x32.png", "icons/256x256.png"]
+# Sidecar lands in the install dir as ffmpeg.exe, next to the main exe.
+external-binaries = ["bin/ffmpeg"]
+
+[nsis]
+# Per-user install: no admin prompt. The Start-menu shortcut gets the
+# identifier as its AppUserModelID, which toast notifications need.
+installer-mode = "currentUser"
