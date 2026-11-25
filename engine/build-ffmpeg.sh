@@ -2,6 +2,7 @@
 # Build the minimal LGPL FFmpeg (ffmpeg + ffprobe) for one target.
 #
 # usage: engine/build-ffmpeg.sh --target <triple> [--out DIR] [--work DIR] [--jobs N]
+#        engine/build-ffmpeg.sh --list-sources   (tarball names pinned in the lock)
 #
 # Targets (the keys the app uses; see engine/engine.lock.toml):
 #   x86_64-unknown-linux-gnu  built with musl, fully static. Runs inside an
@@ -11,7 +12,9 @@
 #   x86_64-apple-darwin       on macOS (clang -arch x86_64), min macOS 11.0.
 #
 # Every source tarball (FFmpeg, lame, libogg, libvorbis, opus) is pinned by
-# URL and SHA-256 in engine.lock.toml; a hash mismatch aborts the build. The
+# URL and SHA-256 in engine.lock.toml; a hash mismatch aborts the build. No C
+# source is patched; the only edits to the unpacked trees are the libvorbis
+# `configure` sed and LAME's config.guess/config.sub swap, below. The
 # external libs are built as static archives and linked into the executables,
 # so the binaries depend on OS system libraries only.
 #
@@ -27,20 +30,22 @@ ENGINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$ENGINE_DIR/.." && pwd)"
 LOCK="$ENGINE_DIR/engine.lock.toml"
 
-# Alpine image for the static musl Linux build (pinned minor release).
-ALPINE_IMAGE="alpine:3.24"
+# Alpine image for the static musl Linux build, pinned by index digest
+# (alpine 3.24: musl 1.2.6, gcc 15.2.0).
+ALPINE_IMAGE="alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 MACOS_MIN="11.0"
 
 TARGET=""
 OUT_DIR="$REPO_DIR/target/engine-dist"
 WORK_DIR="$REPO_DIR/target/engine-build"
 JOBS=""
+LIST_SOURCES=""
 
 die() { echo "build-ffmpeg: error: $*" >&2; exit 1; }
 log() { echo "==> $*" >&2; }
 
 usage() {
-    sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-1}"
 }
 
@@ -50,12 +55,11 @@ while [[ $# -gt 0 ]]; do
         --out) OUT_DIR="${2:?}"; shift 2 ;;
         --work) WORK_DIR="${2:?}"; shift 2 ;;
         --jobs) JOBS="${2:?}"; shift 2 ;;
+        --list-sources) LIST_SOURCES=1; shift ;;
         -h|--help) usage 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
-[[ -n "$TARGET" ]] || usage 1
-
 if [[ -z "$JOBS" ]]; then
     JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 fi
@@ -83,6 +87,16 @@ lock_get() {
     printf '%s' "$v"
 }
 
+SOURCE_TABLES=(ffmpeg libs.lame libs.libogg libs.libvorbis libs.opus)
+if [[ -n "$LIST_SOURCES" ]]; then
+    for t in "${SOURCE_TABLES[@]}"; do
+        u="$(lock_get "$t" url)"
+        echo "${u##*/}"
+    done
+    exit 0
+fi
+[[ -n "$TARGET" ]] || usage 1
+
 # --- target setup -------------------------------------------------------------
 EXE=""
 case "$TARGET" in
@@ -103,9 +117,9 @@ case "$TARGET" in
                 -v "$REPO_DIR:/repo" -w /repo \
                 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
                 "$ALPINE_IMAGE" sh -euc "
+                    trap 'chown -R \"\$HOST_UID:\$HOST_GID\" /repo/$rel_out /repo/$rel_work' EXIT
                     apk add --no-cache bash build-base nasm pkgconf perl xz curl coreutils diffutils >/dev/null
                     bash engine/build-ffmpeg.sh --target '$TARGET' --out '/repo/$rel_out' --work '/repo/$rel_work' --jobs '$JOBS'
-                    chown -R \"\$HOST_UID:\$HOST_GID\" '/repo/$rel_out' '/repo/$rel_work'
                 "
         fi
         HOST_TRIPLE="x86_64-linux-musl"
@@ -215,12 +229,14 @@ LIB_LDFLAGS="$LDFLAGS_T -L$PREFIX/lib"
 
 # --- external libs ----------------------------------------------------------
 log "[$TARGET] libogg"
-OGG_SRC="$(unpack "$(fetch libs.libogg)")"
+tarball="$(fetch libs.libogg)"
+OGG_SRC="$(unpack "$tarball")"
 ( cd "$OGG_SRC" && ./configure "${AUTOCONF_COMMON[@]}" CFLAGS="$LIB_CFLAGS" LDFLAGS="$LIB_LDFLAGS" >/dev/null \
     && make -j"$JOBS" >/dev/null && make install >/dev/null )
 
 log "[$TARGET] libvorbis"
-VORBIS_SRC="$(unpack "$(fetch libs.libvorbis)")"
+tarball="$(fetch libs.libvorbis)"
+VORBIS_SRC="$(unpack "$tarball")"
 # libvorbis 1.3.7 adds -force_cpusubtype_ALL on Darwin, which Apple's
 # current linker rejects.
 sed -i.orig 's/-force_cpusubtype_ALL//g' "$VORBIS_SRC/configure"
@@ -229,13 +245,15 @@ sed -i.orig 's/-force_cpusubtype_ALL//g' "$VORBIS_SRC/configure"
     && make -j"$JOBS" >/dev/null && make install >/dev/null )
 
 log "[$TARGET] opus"
-OPUS_SRC="$(unpack "$(fetch libs.opus)")"
+tarball="$(fetch libs.opus)"
+OPUS_SRC="$(unpack "$tarball")"
 ( cd "$OPUS_SRC" && ./configure "${AUTOCONF_COMMON[@]}" --disable-doc --disable-extra-programs \
     --disable-stack-protector CFLAGS="$LIB_CFLAGS" LDFLAGS="$LIB_LDFLAGS" >/dev/null \
     && make -j"$JOBS" >/dev/null && make install >/dev/null )
 
 log "[$TARGET] lame"
-LAME_SRC="$(unpack "$(fetch libs.lame)")"
+tarball="$(fetch libs.lame)"
+LAME_SRC="$(unpack "$tarball")"
 # lame 3.100 ships a 2015 config.guess/config.sub; use libogg's current ones
 # so aarch64-apple-darwin and x86_64-linux-musl are recognised.
 cp "$OGG_SRC/config.guess" "$OGG_SRC/config.sub" "$LAME_SRC/"
@@ -247,13 +265,16 @@ cp "$OGG_SRC/config.guess" "$OGG_SRC/config.sub" "$LAME_SRC/"
 # --- FFmpeg -----------------------------------------------------------------
 FF_VERSION="$(lock_get ffmpeg version)"
 log "[$TARGET] FFmpeg $FF_VERSION"
-FF_SRC="$(unpack "$(fetch ffmpeg)")"
+tarball="$(fetch ffmpeg)"
+FF_SRC="$(unpack "$tarball")"
 [[ "$(cat "$FF_SRC/RELEASE" 2>/dev/null || true)" == "$FF_VERSION" ]] \
     || die "FFmpeg source RELEASE does not match the lock ($FF_VERSION)"
 
 join() { local IFS=,; echo "$*"; }
-PCM=(pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_s32be
-     pcm_f32le pcm_f32be pcm_f64le pcm_f64be)
+# Every PCM layout is both decoded and encoded, so lossless output can keep
+# the source's exact sample format.
+PCM=(pcm_u8 pcm_s8 pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_s32be
+     pcm_f32le pcm_f32be pcm_f64le pcm_f64be pcm_alaw pcm_mulaw)
 
 # shellcheck disable=SC2054 # comma-separated component lists are intended
 FF_CONFIG=(
@@ -268,7 +289,7 @@ FF_CONFIG=(
     --enable-demuxer=wav,aiff,flac,mp3,mov,aac,ogg,asf
     --enable-muxer=wav,aiff,flac,mp3,ipod,mp4,adts,ogg,opus,asf,null
     --enable-decoder="$(join "${PCM[@]}" flac alac aac mp3 mp3float vorbis opus wmav1 wmav2)"
-    --enable-encoder="$(join pcm_s16le pcm_s24le pcm_s32le pcm_f32le pcm_s16be pcm_s24be flac alac aac libmp3lame libopus libvorbis wmav2)"
+    --enable-encoder="$(join "${PCM[@]}" flac alac aac libmp3lame libopus libvorbis wmav2)"
     --enable-parser=aac,flac,mpegaudio,opus,vorbis
     --enable-filter=loudnorm,aresample,aformat,anull,abuffer,abuffersink,volume,sine,anoisesrc,atrim,apad,amix
     --enable-indev=lavfi
@@ -305,6 +326,12 @@ done
         echo "$lib: $(lock_get "libs.$lib" version) $(lock_get "libs.$lib" sha256)"
     done
     echo "compiler: $($CC --version 2>&1 | head -1)"
+    # Toolchain runtime packages linked into the binaries (see LICENSES/README.md).
+    if command -v apk >/dev/null; then
+        echo "runtime packages: $(apk list -I musl libgcc 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+    elif [[ "$TARGET" == *windows* ]] && command -v dpkg-query >/dev/null; then
+        echo "runtime packages: $(dpkg-query -W -f='${Package}=${Version} ' mingw-w64-x86-64-dev gcc-mingw-w64-x86-64-win32 2>/dev/null)"
+    fi
     grep -E '^(License|install prefix|source path|C compiler|ARCH)' "$CONF_LOG" || true
     echo "configure:"
     printf '  %s\n' "${FF_CONFIG[@]}"
