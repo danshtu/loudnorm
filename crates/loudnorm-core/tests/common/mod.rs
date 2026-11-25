@@ -87,6 +87,36 @@ pub fn ok<T>(r: Result<T, String>) -> T {
     r.unwrap_or_else(|e| panic!("generating a fixture failed: {e}"))
 }
 
+/// Writes an executable stand-in for an engine binary: a shell script on
+/// Unix, a `.cmd` batch file on Windows. `body` is the script text after
+/// the shebang / `@echo off` line.
+pub fn fake_program(dir: &Path, name: &str, body: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let p = dir.join(format!("{name}.cmd"));
+        std::fs::write(&p, format!("@echo off\r\n{body}\r\n")).unwrap();
+        p
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+}
+
+/// Script text that creates `marker` (for [`fake_program`]).
+pub fn touch_script(marker: &Path) -> String {
+    format!("echo spawned> \"{}\"", marker.display())
+}
+
+/// Script text that prints an ffmpeg `-version` banner.
+pub fn version_script(name: &str, version: &str) -> String {
+    format!("echo {name} version {version} Copyright the FFmpeg developers")
+}
+
 /// Process helpers built on `sysinfo`.
 pub mod procs {
     use super::*;
@@ -133,6 +163,19 @@ pub mod procs {
         );
         sys.process(pid)
             .is_some_and(|p| p.status() != ProcessStatus::Zombie)
+    }
+
+    /// `true` if `pid` exists in any state, zombies included: a process that
+    /// was killed but not yet reaped still exists.
+    pub fn exists(pid: u32) -> bool {
+        let pid = Pid::from_u32(pid);
+        let mut sys = System::new().expect("sysinfo");
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        sys.process(pid).is_some()
     }
 
     /// Kills `pid` (cleanup after a failed test).

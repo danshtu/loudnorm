@@ -69,8 +69,8 @@ fn os(s: &str) -> &OsStr {
     OsStr::new(s)
 }
 
-/// A stereo 48 kHz 1 kHz sine, `level_dbfs` peak in each channel, as 24-bit
-/// WAV (EBU Tech 3341 test signal).
+/// A stereo 48 kHz 1 kHz sine with an amplitude of `level_dbfs` in each
+/// channel, as 24-bit WAV (EBU Tech 3341 test signal).
 pub fn ebu_tone(ffmpeg: &Path, out: &Path, level_dbfs: f64, secs: f64) -> Result<(), String> {
     let gain = 10f64.powf(level_dbfs / 20.0) / (SINE_AMPLITUDE * MONO_TO_STEREO_GAIN);
     let src = format!("sine=frequency=1000:sample_rate={RATE}:duration={secs}");
@@ -185,4 +185,102 @@ pub fn generate_all(ffmpeg: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
     truncated(ffmpeg, &p)?;
     written.push(p);
     Ok(written)
+}
+
+/// A quiet, peaky, speech-like signal: a pink-noise bed in 0.8 s "phrases"
+/// with short loud white-noise clicks every 2.1 s. Its loudness is far
+/// below its peaks (and loudnorm's own pass 2 goes dynamic on it), so
+/// raising it to a target is limited by the true-peak ceiling.
+pub fn speech_like(ffmpeg: &Path, out: &Path, secs: f64) -> Result<(), String> {
+    let bed =
+        format!("anoisesrc=color=pink:sample_rate={RATE}:amplitude=0.03:seed=7:duration={secs}");
+    let clicks =
+        format!("anoisesrc=color=white:sample_rate={RATE}:amplitude=0.7:seed=8:duration={secs}");
+    let graph = "[0]volume='if(lt(mod(t,1.3),0.8),1,0.05)':eval=frame[a];\
+                 [1]volume='if(lt(mod(t,2.1),0.02),1,0)':eval=frame[b];\
+                 [a][b]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo";
+    run(
+        ffmpeg,
+        &[
+            os("-f"),
+            os("lavfi"),
+            os("-i"),
+            os(&bed),
+            os("-f"),
+            os("lavfi"),
+            os("-i"),
+            os(&clicks),
+            os("-filter_complex"),
+            os(graph),
+            os("-c:a"),
+            os("pcm_s16le"),
+            out.as_os_str(),
+        ],
+    )
+}
+
+/// A valid FLAC (pink noise) whose Vorbis comment block holds about
+/// `tag_bytes` of tags. Built by rewriting the FLAC metadata directly,
+/// because command-line `-metadata` is limited by the OS argument length.
+pub fn flac_with_big_tags(ffmpeg: &Path, out: &Path, tag_bytes: usize) -> Result<(), String> {
+    let plain = out.with_extension("plain.flac");
+    pink_noise(ffmpeg, &plain, PINK_SECS, &["-c:a", "flac"])?;
+    let bytes = std::fs::read(&plain).map_err(|e| format!("{}: {e}", plain.display()))?;
+    let _ = std::fs::remove_file(&plain);
+    if !bytes.starts_with(b"fLaC") {
+        return Err("ffmpeg did not write a FLAC stream".into());
+    }
+
+    // Metadata blocks: 1 bit "last", 7 bits type, 24 bits length, payload.
+    let mut blocks: Vec<(u8, &[u8])> = Vec::new();
+    let mut pos = 4;
+    loop {
+        let header = bytes.get(pos..pos + 4).ok_or("truncated FLAC metadata")?;
+        let last = header[0] & 0x80 != 0;
+        let kind = header[0] & 0x7f;
+        let len = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        let payload = bytes
+            .get(pos + 4..pos + 4 + len)
+            .ok_or("truncated FLAC block")?;
+        // Drop the existing Vorbis comment (4) and padding (1).
+        if kind != 4 && kind != 1 {
+            blocks.push((kind, payload));
+        }
+        pos += 4 + len;
+        if last {
+            break;
+        }
+    }
+    let audio = &bytes[pos..];
+
+    // Vorbis comment: little-endian lengths, vendor string, then comments.
+    let value = "x".repeat(1000);
+    let count = tag_bytes.div_ceil(1010).max(1);
+    let mut comment = Vec::new();
+    let vendor = b"loudnorm fixtures";
+    comment.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    comment.extend_from_slice(vendor);
+    comment.extend_from_slice(&(count as u32).to_le_bytes());
+    for i in 0..count {
+        let tag = format!("TAG{i:05}={value}");
+        comment.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+        comment.extend_from_slice(tag.as_bytes());
+    }
+    if comment.len() >= 1 << 24 {
+        return Err("tags too large for one FLAC block".into());
+    }
+
+    let mut file = b"fLaC".to_vec();
+    let all: Vec<(u8, &[u8])> = blocks
+        .into_iter()
+        .chain(std::iter::once((4u8, comment.as_slice())))
+        .collect();
+    for (i, (kind, payload)) in all.iter().enumerate() {
+        let last = if i + 1 == all.len() { 0x80 } else { 0 };
+        let len = (payload.len() as u32).to_be_bytes();
+        file.extend_from_slice(&[last | kind, len[1], len[2], len[3]]);
+        file.extend_from_slice(payload);
+    }
+    file.extend_from_slice(audio);
+    std::fs::write(out, file).map_err(|e| format!("{}: {e}", out.display()))
 }

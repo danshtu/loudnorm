@@ -7,12 +7,12 @@
 mod common;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use common::{STREAMING, fixtures, ok};
 use loudnorm_core::engine::{
-    Engine, EngineError, FfmpegEngine, LoudnormParams, Measurement, NormalizationType,
-    NormalizeJob, PINNED_FFMPEG_VERSION,
+    Engine, EngineError, FfmpegEngine, GainPlan, LoudnormParams, Measurement, NormalizationType,
+    NormalizeJob, PINNED_FFMPEG_VERSION, plan_gain,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -27,33 +27,35 @@ async fn measure(engine: &FfmpegEngine, input: &Path) -> Result<Measurement, Eng
         .await
 }
 
-/// Measures `input` and normalizes it to `output` as 24-bit WAV.
+/// Measures `input`, plans the gain and normalizes it to `output` as 24-bit
+/// WAV. Returns the plan and what `normalize` returned.
 async fn normalize(
     engine: &FfmpegEngine,
     input: &Path,
     output: &Path,
     params: LoudnormParams,
-) -> Measurement {
+) -> (GainPlan, Measurement) {
     let probe = engine.probe(input).await.unwrap();
     let measured = engine
         .measure(input, &params, &CancellationToken::new())
         .await
         .unwrap();
+    let gain = plan_gain(&measured, &params);
     let job = NormalizeJob {
         input: input.to_owned(),
         output: output.to_owned(),
-        params,
         measured,
-        sample_rate: probe.sample_rate,
+        gain,
         duration: probe.duration,
         codec_args: os(&["-c:a", "pcm_s24le"]),
         container_args: os(&["-f", "wav"]),
     };
     let (tx, _rx) = mpsc::channel(1024);
-    engine
+    let after = engine
         .normalize(&job, &tx, &CancellationToken::new())
         .await
-        .unwrap()
+        .unwrap();
+    (gain, after)
 }
 
 #[test]
@@ -86,41 +88,18 @@ async fn self_check_accepts_the_pinned_engine() {
     assert_eq!(info.ffprobe_version, PINNED_FFMPEG_VERSION);
 }
 
-/// A stand-in `ffmpeg` that only prints another version.
-fn fake_ffmpeg(dir: &Path, version: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let p = dir.join("ffmpeg.cmd");
-        std::fs::write(
-            &p,
-            format!("@echo ffmpeg version {version} Copyright (c) the FFmpeg developers\r\n"),
-        )
-        .unwrap();
-        p
-    }
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let p = dir.join("ffmpeg");
-        std::fs::write(
-            &p,
-            format!(
-                "#!/bin/sh\necho 'ffmpeg version {version} Copyright (c) the FFmpeg developers'\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    }
-}
-
 #[tokio::test]
 async fn self_check_rejects_another_version() {
     let Some((_, ffprobe)) = common::engine_paths() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let engine = FfmpegEngine::new(fake_ffmpeg(dir.path(), "6.1.1"), ffprobe);
+    let fake = common::fake_program(
+        dir.path(),
+        "ffmpeg",
+        &common::version_script("ffmpeg", "6.1.1"),
+    );
+    let engine = FfmpegEngine::new(fake, ffprobe);
     match engine.self_check().await {
         Err(EngineError::VersionMismatch { expected, found }) => {
             assert_eq!(expected, PINNED_FFMPEG_VERSION);
@@ -170,8 +149,8 @@ async fn ebu_reference_tones_measure_within_a_tenth_of_a_lu() {
             "{name}: measured {} LUFS, expected {expected}",
             m.input_i
         );
-        // Independent check of the tone itself: a 1 kHz sine's true peak is
-        // its sample peak.
+        // Independent check of the tone itself: the true peak of a pure
+        // sine equals its amplitude.
         assert!(
             (m.input_tp - level).abs() <= 0.1,
             "{name}: true peak {} dBTP, expected {level}",
@@ -180,6 +159,44 @@ async fn ebu_reference_tones_measure_within_a_tenth_of_a_lu() {
         let p = engine.probe(&path).await.unwrap();
         assert_eq!((p.channels, p.sample_rate), (2, fixtures::RATE));
     }
+}
+
+/// Normalizes `input` with `params` and re-measures the written file.
+async fn normalize_and_remeasure(
+    engine: &FfmpegEngine,
+    input: &Path,
+    params: LoudnormParams,
+) -> (GainPlan, Measurement, Measurement) {
+    let output = input.with_extension("normalized.wav");
+    let (plan, after) = normalize(engine, input, &output, params).await;
+    let again = measure(engine, &output).await.unwrap();
+    let name = input.file_name().unwrap().to_string_lossy();
+    eprintln!(
+        "{name} → {params:?}: input {} LUFS / {} dBTP, plan {plan:?}, \
+         re-measured {} LUFS / {} dBTP",
+        after.input_i, after.input_tp, again.input_i, again.input_tp
+    );
+    // normalize reports the plan's computed values.
+    assert_eq!(after.output_i, Some(plan.expected_i));
+    assert_eq!(after.output_tp, Some(plan.expected_tp));
+    assert_eq!(after.normalization_type, Some(NormalizationType::Linear));
+    // The written file keeps the ceiling and matches the plan (D-27).
+    assert!(
+        again.input_tp <= params.tp + 0.1,
+        "{name}: re-measured {} dBTP over the {} ceiling",
+        again.input_tp,
+        params.tp
+    );
+    assert!(
+        (again.input_i - plan.expected_i).abs() <= 0.1,
+        "{name}: re-measured {} LUFS, plan expected {}",
+        again.input_i,
+        plan.expected_i
+    );
+    let p = engine.probe(&output).await.unwrap();
+    assert_eq!(p.codec, "pcm_s24le");
+    assert_eq!(p.sample_rate, fixtures::RATE, "the source rate is kept");
+    (plan, after, again)
 }
 
 #[tokio::test]
@@ -195,82 +212,94 @@ async fn second_pass_hits_the_target_and_remeasures_the_same() {
         20.0,
         &["-c:a", "pcm_s16le"],
     ));
-    let output = dir.path().join("pink.normalized.wav");
-    let after = normalize(&engine, &input, &output, STREAMING).await;
-
-    let out_i = after.output_i.expect("pass 2 reports output_i");
-    let out_tp = after.output_tp.expect("pass 2 reports output_tp");
-    eprintln!("pass 2: {after:?}");
-    assert!((out_i - STREAMING.i).abs() <= 0.5, "output_i {out_i}");
-    assert!(out_tp <= STREAMING.tp + 0.1, "output_tp {out_tp}");
-    assert!(after.normalization_type.is_some());
-
-    let again = measure(&engine, &output).await.unwrap();
-    eprintln!(
-        "re-measured: {} LUFS, {} dBTP",
-        again.input_i, again.input_tp
-    );
+    let (plan, _, again) = normalize_and_remeasure(&engine, &input, STREAMING).await;
+    assert!(!plan.limited_by_peak);
+    // D-08: within ±0.5 LU of the target, true peak ≤ ceiling + 0.1.
     assert!(
         (again.input_i - STREAMING.i).abs() <= 0.5,
         "re-measured {} LUFS",
         again.input_i
     );
-    assert!(
-        (again.input_i - out_i).abs() <= 0.5,
-        "re-measured {} LUFS, pass 2 said {out_i}",
-        again.input_i
-    );
-    assert!(
-        again.input_tp <= STREAMING.tp + 0.1,
-        "re-measured {} dBTP",
-        again.input_tp
-    );
-    let p = engine.probe(&output).await.unwrap();
-    assert_eq!(p.codec, "pcm_s24le");
-    assert_eq!(p.sample_rate, fixtures::RATE, "-ar keeps the source rate");
 }
 
-/// Known issue, reported to the lead: in dynamic mode loudnorm limits at
-/// 192 kHz and reports the ceiling, but `-ar <source rate>` resamples
-/// afterwards and the written file re-measures up to ~0.8 dB over it. The
-/// fix (resampler choice or a ceiling margin) is a P3 decision.
+/// The cases where loudnorm's own second pass would go dynamic (and
+/// overshoot the ceiling after resampling): the plain gain keeps the
+/// ceiling and lands exactly where the plan says.
 #[tokio::test]
-#[ignore = "known issue: -ar after dynamic-mode loudnorm overshoots the true-peak ceiling"]
-async fn second_pass_keeps_the_true_peak_ceiling_when_limiting() {
+async fn second_pass_keeps_the_ceiling_where_loudnorm_would_go_dynamic() {
     let Some(engine) = common::engine() else {
         return;
     };
-    // −8 LUFS with a −1 dBTP ceiling is beyond what linear gain allows for
-    // pink noise, so loudnorm falls back to dynamic mode.
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = engine.ffmpeg();
+
+    // Pink noise pushed to −8 LUFS: limited by the peak.
+    let pink = dir.path().join("pink-loud.flac");
+    ok(fixtures::pink_noise(ffmpeg, &pink, 20.0, &["-c:a", "flac"]));
     let loud = LoudnormParams {
         i: -8.0,
         tp: -1.0,
         lra: 11.0,
     };
+    let (plan, _, _) = normalize_and_remeasure(&engine, &pink, loud).await;
+    assert!(plan.limited_by_peak);
+    assert!(plan.expected_i < loud.i);
+
+    // A quiet, peaky, speech-like signal to −16 LUFS.
+    let speech = dir.path().join("speech-like.wav");
+    ok(fixtures::speech_like(ffmpeg, &speech, 20.0));
+    let podcast = LoudnormParams {
+        i: -16.0,
+        tp: -1.0,
+        lra: 11.0,
+    };
+    let (plan, _, _) = normalize_and_remeasure(&engine, &speech, podcast).await;
+    assert!(plan.limited_by_peak);
+
+    // A steady 1 kHz tone (LRA 0) to −14 LUFS: reaches the target.
+    let tone = dir.path().join("tone.wav");
+    ok(fixtures::ebu_tone(ffmpeg, &tone, -23.0, 20.0));
+    let (plan, before, again) = normalize_and_remeasure(&engine, &tone, STREAMING).await;
+    assert_eq!(before.input_lra, 0.0);
+    assert!(!plan.limited_by_peak);
+    assert!((again.input_i - STREAMING.i).abs() <= 0.1);
+}
+
+#[tokio::test]
+async fn too_short_inputs_are_not_called_silent() {
+    let Some(engine) = common::engine() else {
+        return;
+    };
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("pink.flac");
-    ok(fixtures::pink_noise(
-        engine.ffmpeg(),
-        &input,
-        20.0,
-        &["-c:a", "flac"],
+    let short = dir.path().join("short.wav");
+    ok(fixtures::ebu_tone(engine.ffmpeg(), &short, -23.0, 0.3));
+    assert!(matches!(
+        measure(&engine, &short).await,
+        Err(EngineError::TooShort)
     ));
-    let output = dir.path().join("pink.loud.wav");
-    let after = normalize(&engine, &input, &output, loud).await;
-    eprintln!("pass 2: {after:?}");
-    assert_eq!(after.normalization_type, Some(NormalizationType::Dynamic));
-    assert!(after.output_tp.unwrap() <= loud.tp + 0.1, "{after:?}");
-    let again = measure(&engine, &output).await.unwrap();
-    eprintln!(
-        "re-measured: {} LUFS, {} dBTP",
-        again.input_i, again.input_tp
-    );
-    assert!(
-        again.input_tp <= loud.tp + 0.1,
-        "re-measured {} dBTP",
-        again.input_tp
-    );
-    assert!((again.input_i - after.output_i.unwrap()).abs() <= 0.5);
+    // Just over one 400 ms block measures normally.
+    let enough = dir.path().join("enough.wav");
+    ok(fixtures::ebu_tone(engine.ffmpeg(), &enough, -23.0, 0.45));
+    assert!(measure(&engine, &enough).await.unwrap().input_i.is_finite());
+}
+
+#[tokio::test]
+async fn probe_reads_files_with_large_tags() {
+    let Some(engine) = common::engine() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big-tags.flac");
+    ok(fixtures::flac_with_big_tags(
+        engine.ffmpeg(),
+        &path,
+        1024 * 1024,
+    ));
+    let p = engine.probe(&path).await.unwrap();
+    assert!(p.has_audio);
+    assert_eq!(p.codec, "flac");
+    assert_eq!(p.sample_rate, fixtures::RATE);
+    assert!(measure(&engine, &path).await.unwrap().input_i.is_finite());
 }
 
 #[tokio::test]
@@ -381,7 +410,8 @@ async fn unusual_file_names_work() {
     assert!(engine.probe(&weird).await.unwrap().has_audio);
 
     let out = dir.path().join(format!("out {name}"));
-    let after = normalize(&engine, &weird, &out, STREAMING).await;
+    normalize(&engine, &weird, &out, STREAMING).await;
     assert!(out.is_file(), "output written under the unusual name");
-    assert!((after.output_i.unwrap() - STREAMING.i).abs() <= 0.5);
+    let again = measure(&engine, &out).await.unwrap();
+    assert!((again.input_i - STREAMING.i).abs() <= 0.5);
 }
