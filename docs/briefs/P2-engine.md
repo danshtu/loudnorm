@@ -20,6 +20,7 @@ Read: `docs/briefs/README.md` (rules), handoff §5 decisions 1, 2, 4, 5, build p
   - dev-only: `sysinfo` and `tempfile`
 - `crates/loudnorm-core/tests/engine*.rs` and shared test helpers
 - `xtask`: implement `gen-fixtures`
+- `xtask/src/main.rs` (fetch only): retry each `gh release download` up to 3 times with backoff. The lead saw one transient `gh release download failed` locally, and CI will call fetch on every job.
 - `.github/workflows/ci.yml`: add `cargo xtask fetch-engine` (with `GH_TOKEN: ${{ github.token }}`) before the tests on **all** OS jobs, so engine tests run against the pinned build everywhere
 
 ## Requirements
