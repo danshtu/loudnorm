@@ -35,6 +35,7 @@ pub(crate) async fn spawn(mut cmd: Command) -> io::Result<Child> {
 #[cfg(target_os = "linux")]
 mod platform {
     use std::io;
+    use std::panic::AssertUnwindSafe;
     use std::sync::OnceLock;
     use std::sync::mpsc as std_mpsc;
 
@@ -62,7 +63,14 @@ mod platform {
                         // Sender is never dropped.
                         for mut req in rx {
                             let _guard = req.handle.enter();
-                            let result = req.cmd.spawn();
+                            // A panic (for example from a caller's bad
+                            // Command) must not kill the spawner and with it
+                            // every later job: it becomes a spawn error.
+                            let result =
+                                std::panic::catch_unwind(AssertUnwindSafe(|| req.cmd.spawn()))
+                                    .unwrap_or_else(|_| {
+                                        Err(io::Error::other("spawning the engine panicked"))
+                                    });
                             // If the caller is gone, the returned Child is
                             // dropped here, inside the runtime, and killed.
                             let _ = req.reply.send(result);
@@ -194,6 +202,12 @@ mod platform {
         cmd.creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn()?;
         if let Err(e) = assign(job, &child) {
+            // A child that already exited (fast failure, for example a bad
+            // argument) cannot be assigned, but it cannot outlive the app
+            // either: hand it back so its exit status and stderr are read.
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return Ok(child);
+            }
             // Without the job the child could outlive the app: don't run it.
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -239,5 +253,29 @@ mod tests {
                 })
         });
         assert!(other.join().unwrap().success());
+    }
+
+    /// The PDEATHSIG gotcha: the signal fires when the *thread* that forked
+    /// the child exits. A child requested from a short-lived thread must
+    /// survive that thread, because the long-lived spawner forked it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn child_survives_the_requesting_thread() {
+        let handle = tokio::runtime::Handle::current();
+        let mut child = std::thread::spawn(move || {
+            let mut cmd = tokio::process::Command::new("sleep");
+            cmd.arg("30");
+            handle.block_on(super::spawn(cmd)).unwrap()
+        })
+        .join()
+        .unwrap();
+        // The requesting thread is gone; give a death signal time to land.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child died with the thread that asked for it"
+        );
+        child.start_kill().unwrap();
+        child.wait().await.unwrap();
     }
 }

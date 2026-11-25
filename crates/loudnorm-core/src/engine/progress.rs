@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 /// Minimum time between two reported values (about 10 per second).
 pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Tracks one normalize run: monotonic, rate-limited, 100 at the end.
+/// Tracks one normalize run: monotonic and rate-limited. The final 100 is
+/// not produced by the `-progress` output but by [`Progress::finish`],
+/// which the caller invokes only after ffmpeg exited successfully.
 pub(crate) struct Progress {
     duration_us: f64,
     last_sent: f32,
@@ -40,9 +42,7 @@ impl Progress {
         match key {
             "progress" if value == "end" => {
                 self.done = true;
-                let already = self.last_sent >= 100.0;
-                self.last_sent = 100.0;
-                (!already).then_some(100.0)
+                None
             }
             "out_time_us" | "out_time_ms" => {
                 // `N/A` before the first frame; negative at stream start.
@@ -65,9 +65,13 @@ impl Progress {
         }
     }
 
-    /// `true` once `progress=end` has been seen.
-    pub(crate) fn finished(&self) -> bool {
-        self.done
+    /// After a successful exit: the closing 100, unless it was already
+    /// sent.
+    pub(crate) fn finish(&mut self) -> Option<f32> {
+        self.done = true;
+        let already = self.last_sent >= 100.0;
+        self.last_sent = 100.0;
+        (!already).then_some(100.0)
     }
 }
 
@@ -113,12 +117,15 @@ mod tests {
             feed(&mut p, t1, &["out_time_us=5000000", "out_time_us=6000000"]),
             [50.0]
         );
-        // `end` bypasses the rate limit.
+        // `progress=end` stops updates but does not send 100 itself
+        // (ffmpeg may still fail after it).
         assert_eq!(
             feed(&mut p, t1, &["out_time_us=7000000", "progress=end"]),
-            [100.0]
+            NONE
         );
-        assert!(p.finished());
+        // `finish` bypasses the rate limit, once.
+        assert_eq!(p.finish(), Some(100.0));
+        assert_eq!(p.finish(), None);
         assert_eq!(
             feed(
                 &mut p,
@@ -128,9 +135,10 @@ mod tests {
             NONE
         );
 
-        // Past the end clamps to 100, and `end` then sends nothing more.
+        // Past the end clamps to 100, and `finish` then sends nothing more.
         let mut p = Progress::new(Some(1.0)).unwrap();
         assert_eq!(feed(&mut p, t0, &["out_time_us=5000000"]), [100.0]);
         assert_eq!(feed(&mut p, t0, &["progress=end"]), NONE);
+        assert_eq!(p.finish(), None);
     }
 }

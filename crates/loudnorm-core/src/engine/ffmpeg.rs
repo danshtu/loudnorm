@@ -11,12 +11,19 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::loudnorm_json::{self, JsonError};
+use super::loudnorm_json;
 use super::progress::Progress;
 use super::{
-    Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizeJob,
+    Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizationType, NormalizeJob,
     PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, probe, process,
 };
+
+/// ffprobe output larger than this is refused ([`EngineError::Parse`]).
+/// Real files stay far below it, even with large embedded tags.
+pub const STDOUT_MAX: usize = 16 * 1024 * 1024;
+
+/// One EBU R128 gating block: shorter inputs have no integrated loudness.
+const MIN_MEASURABLE_US: i64 = 400_000;
 
 /// Runs the pinned FFmpeg binaries as child processes.
 #[derive(Debug, Clone)]
@@ -55,7 +62,7 @@ impl FfmpegEngine {
     }
 }
 
-/// Arguments of the measure pass (build plan §4, step 2).
+/// Arguments of the measure pass (module docs, step 1).
 pub(crate) fn measure_args(input: &Path, p: &LoudnormParams) -> Vec<OsString> {
     let filter = format!(
         "loudnorm=I={}:TP={}:LRA={}:print_format=json",
@@ -65,32 +72,27 @@ pub(crate) fn measure_args(input: &Path, p: &LoudnormParams) -> Vec<OsString> {
     );
     let mut args = os(&["-hide_banner", "-nostdin", "-i"]);
     args.push(input.into());
-    args.extend(os(&["-map", "0:a:0", "-af", &filter, "-f", "null", "-"]));
+    args.extend(os(&[
+        "-map",
+        "0:a:0",
+        "-af",
+        &filter,
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        "-f",
+        "null",
+        "-",
+    ]));
     args
 }
 
-/// Arguments of the normalize pass (build plan §4, step 3).
+/// Arguments of the normalize pass (module docs, step 2).
 pub(crate) fn normalize_args(job: &NormalizeJob) -> Vec<OsString> {
-    let p = &job.params;
-    let m = &job.measured;
-    // Clamped to the ranges loudnorm accepts (FFmpeg 9.1), so an extreme
-    // but finite measurement cannot make ffmpeg reject the filter.
-    let filter = format!(
-        "loudnorm=I={}:TP={}:LRA={}:measured_I={}:measured_TP={}:measured_LRA={}:\
-         measured_thresh={}:offset={}:linear=true:print_format=json",
-        num(p.i),
-        num(p.tp),
-        num(p.lra),
-        num(m.input_i.clamp(-99.0, 0.0)),
-        num(m.input_tp.clamp(-99.0, 99.0)),
-        num(m.input_lra.clamp(0.0, 99.0)),
-        num(m.input_thresh.clamp(-99.0, 0.0)),
-        num(m.target_offset.clamp(-99.0, 99.0)),
-    );
+    let filter = format!("volume={}dB", num(job.gain.gain_db));
     let mut args = os(&["-hide_banner", "-nostdin", "-i"]);
     args.push(job.input.as_os_str().to_owned());
     args.extend(os(&["-map", "0:a:0", "-map_metadata", "0", "-af", &filter]));
-    args.extend(os(&["-ar", &job.sample_rate.to_string()]));
     args.extend(job.codec_args.iter().cloned());
     args.extend(job.container_args.iter().cloned());
     // `-stats_period` makes -progress report every 0.1 s (default 0.5 s);
@@ -107,11 +109,10 @@ pub(crate) fn normalize_args(job: &NormalizeJob) -> Vec<OsString> {
     args
 }
 
-/// Formats a number for a filter argument. `Display` for `f64` is
-/// locale-independent and never uses exponent notation; three decimals are
-/// more than loudnorm's two.
+/// Formats a number for a filter argument: plain decimal, at most three
+/// places, never exponent notation. Rust's formatting is locale-independent.
 fn num(v: f64) -> String {
-    let s = format!("{:.3}", v);
+    let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
 }
@@ -120,17 +121,22 @@ fn os(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// The last [`STDERR_TAIL_MAX`] bytes of `bytes`, as text, starting at a
-/// character boundary.
+/// The end of `bytes` as text: at most [`STDERR_TAIL_MAX`] bytes **after**
+/// lossy UTF-8 conversion, starting at a character boundary.
 fn tail_string(bytes: &[u8]) -> String {
     let start = bytes.len().saturating_sub(STDERR_TAIL_MAX);
     let text = String::from_utf8_lossy(&bytes[start..]);
+    // Each invalid byte becomes a 3-byte U+FFFD, so the text can be longer
+    // than its bytes; cut again at a character boundary.
+    let mut cut = text.len().saturating_sub(STDERR_TAIL_MAX);
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
     // A multi-byte character cut at `start` shows as U+FFFD; drop it.
-    text.trim_start_matches('\u{FFFD}').to_owned()
+    text[cut..].trim_start_matches('\u{FFFD}').to_owned()
 }
 
-/// Reads a whole pipe, keeping only the last `2 * STDERR_TAIL_MAX` bytes in
-/// memory.
+/// Reads a whole pipe, keeping only the last `2 * STDERR_TAIL_MAX` bytes.
 async fn read_tail(mut r: impl AsyncRead + Unpin) -> Vec<u8> {
     let mut kept = Vec::new();
     let mut buf = [0u8; 8192];
@@ -148,23 +154,67 @@ async fn read_tail(mut r: impl AsyncRead + Unpin) -> Vec<u8> {
     kept
 }
 
+/// Reads a whole pipe, up to `max` bytes. Beyond that it keeps draining (so
+/// the child never blocks) and returns `None`.
+async fn read_all(mut r: impl AsyncRead + Unpin, max: usize) -> Option<Vec<u8>> {
+    let mut all = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut overflow = false;
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) if overflow || all.len() + n > max => {
+                overflow = true;
+                all = Vec::new();
+            }
+            Ok(n) => all.extend_from_slice(&buf[..n]),
+        }
+    }
+    (!overflow).then_some(all)
+}
+
 /// How a finished child ended.
 struct Finished {
     status: ExitStatus,
-    stdout: Vec<u8>,
+    /// `None` if stdout exceeded [`STDOUT_MAX`].
+    stdout: Option<Vec<u8>>,
     stderr_tail: String,
+}
+
+impl Finished {
+    /// `Failed` unless the child exited successfully.
+    fn check(self) -> Result<Self, EngineError> {
+        if self.status.success() {
+            Ok(self)
+        } else {
+            Err(EngineError::Failed {
+                code: self.status.code(),
+                stderr_tail: self.stderr_tail,
+            })
+        }
+    }
+
+    fn parse_error(self, what: &'static str) -> EngineError {
+        EngineError::Parse {
+            what,
+            stderr_tail: self.stderr_tail,
+        }
+    }
 }
 
 /// What to do with the child's stdout.
 enum Stdout {
-    /// Collect it (ffprobe JSON, `-version` text).
-    Collect,
-    /// Parse `-progress` lines and send percentages.
+    /// Collect all of it, up to [`STDOUT_MAX`] (ffprobe JSON, `-version`).
+    All,
+    /// Keep the end (`-progress` blocks of a measure pass).
+    Tail,
+    /// Parse `-progress` lines and send percentages, never blocking.
     Progress(Option<Progress>, mpsc::Sender<f32>),
 }
 
-/// Runs one engine command to completion, or until `cancel` fires. On
-/// cancel the child is killed and reaped before returning.
+/// Runs one engine command to completion, or until `cancel` fires. Every
+/// await after the spawn is inside the cancel `select!`; on cancel the child
+/// is killed and reaped before returning.
 async fn run(
     program: &Path,
     args: &[OsString],
@@ -184,48 +234,59 @@ async fn run(
     let stderr = child.stderr.take().expect("stderr is piped");
     let stderr_task = tokio::spawn(read_tail(stderr));
     let out = child.stdout.take().expect("stdout is piped");
-
+    let progress_tx = match &stdout {
+        Stdout::Progress(_, tx) => Some(tx.clone()),
+        _ => None,
+    };
     let stdout_task = tokio::spawn(async move {
         match stdout {
-            Stdout::Collect => read_tail(out).await,
+            Stdout::All => (read_all(out, STDOUT_MAX).await, None),
+            Stdout::Tail => (Some(read_tail(out).await), None),
             Stdout::Progress(mut state, tx) => {
                 let mut lines = BufReader::new(out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let Some(p) = state.as_mut() else { continue };
-                    if let Some(pct) = p.line(&line, Instant::now()) {
-                        if p.finished() {
-                            // The final 100 must arrive; the receiver may
-                            // be gone, which is fine.
-                            let _ = tx.send(pct).await;
-                        } else {
-                            // Never block ffmpeg on a slow receiver.
-                            let _ = tx.try_send(pct);
-                        }
+                    if let Some(pct) = state.as_mut().and_then(|p| p.line(&line, Instant::now())) {
+                        // Never wait for the receiver: a full or unread
+                        // channel must not hold up ffmpeg or this call.
+                        let _ = tx.try_send(pct);
                     }
                 }
-                Vec::new()
+                (Some(Vec::new()), state)
             }
         }
     });
+    let stdout_abort = stdout_task.abort_handle();
+    let stderr_abort = stderr_task.abort_handle();
 
     let never = CancellationToken::new();
     let cancel = cancel.unwrap_or(&never);
-    let status = tokio::select! {
+    let work = async {
+        let status = child.wait().await;
+        // Both pipes reach EOF once the child has exited.
+        let (stdout, state) = stdout_task.await.unwrap_or((None, None));
+        let stderr = stderr_task.await.unwrap_or_default();
+        (status, stdout, state, stderr)
+    };
+    let (status, stdout, state, stderr) = tokio::select! {
         biased;
         () = cancel.cancelled() => {
             let _ = child.start_kill();
-            // Await the exit so the process is gone before we return.
+            // Await the exit so the process is gone (reaped) before we return.
             let _ = child.wait().await;
-            stdout_task.abort();
-            stderr_task.abort();
+            stdout_abort.abort();
+            stderr_abort.abort();
             return Err(EngineError::Cancelled);
         }
-        status = child.wait() => status,
+        r = work => r,
     };
-    // Both pipes reach EOF once the child has exited.
-    let stdout = stdout_task.await.unwrap_or_default();
     let status = status.map_err(EngineError::Spawn)?;
-    let stderr = stderr_task.await.unwrap_or_default();
+    // The closing 100 only after a successful exit, best-effort.
+    if status.success()
+        && let (Some(mut p), Some(tx)) = (state, progress_tx)
+        && let Some(pct) = p.finish()
+    {
+        let _ = tx.try_send(pct);
+    }
     Ok(Finished {
         status,
         stdout,
@@ -233,22 +294,33 @@ async fn run(
     })
 }
 
-/// Turns a finished ffmpeg loudnorm run into a [`Measurement`].
-fn loudnorm_result(f: Finished) -> Result<Measurement, EngineError> {
-    if !f.status.success() {
-        return Err(EngineError::Failed {
-            code: f.status.code(),
-            stderr_tail: f.stderr_tail,
+/// The last `out_time_us` in `-progress` output, in microseconds.
+fn last_out_time_us(progress: &[u8]) -> Option<i64> {
+    String::from_utf8_lossy(progress)
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("out_time_us=")?.parse().ok())
+}
+
+/// Turns a finished measure pass into a [`Measurement`].
+fn measure_result(f: Finished) -> Result<Measurement, EngineError> {
+    let f = f.check()?;
+    let Ok(m) = loudnorm_json::parse_last(&f.stderr_tail) else {
+        return Err(f.parse_error("loudnorm JSON"));
+    };
+    if m.input_i == f64::NEG_INFINITY {
+        let decoded = f.stdout.as_deref().and_then(last_out_time_us);
+        return Err(match decoded {
+            Some(us) if us < MIN_MEASURABLE_US => EngineError::TooShort,
+            _ => EngineError::Silent,
         });
     }
-    match loudnorm_json::parse_last(&f.stderr_tail) {
-        Ok(m) if m.input_i == f64::NEG_INFINITY => Err(EngineError::Silent),
-        Ok(m) => Ok(m),
-        Err(JsonError::NotFound | JsonError::BadField(_)) => Err(EngineError::Parse {
-            what: "loudnorm JSON",
-            stderr_tail: f.stderr_tail,
-        }),
+    // NaN or +inf loudness, or a NaN / +inf peak, is nothing a gain can be
+    // planned from.
+    if !m.input_i.is_finite() || m.input_tp.is_nan() || m.input_tp == f64::INFINITY {
+        return Err(f.parse_error("loudnorm JSON (not a finite loudness)"));
     }
+    Ok(m)
 }
 
 /// Reads `<name> version <v> ...` from the first line of `-version`.
@@ -260,23 +332,13 @@ fn parse_version(name: &str, stdout: &[u8]) -> Option<String> {
 }
 
 async fn version(program: &Path, name: &'static str) -> Result<String, EngineError> {
-    let f = run(
-        program,
-        &[OsString::from("-version")],
-        Stdout::Collect,
-        None,
-    )
-    .await?;
-    if !f.status.success() {
-        return Err(EngineError::Failed {
-            code: f.status.code(),
-            stderr_tail: f.stderr_tail,
-        });
+    let f = run(program, &[OsString::from("-version")], Stdout::All, None)
+        .await?
+        .check()?;
+    match f.stdout.as_deref().and_then(|out| parse_version(name, out)) {
+        Some(v) => Ok(v),
+        None => Err(f.parse_error("engine version")),
     }
-    parse_version(name, &f.stdout).ok_or(EngineError::Parse {
-        what: "engine version",
-        stderr_tail: f.stderr_tail,
-    })
 }
 
 #[async_trait]
@@ -291,17 +353,17 @@ impl Engine for FfmpegEngine {
             "-show_streams",
         ]);
         args.push(input.into());
-        let f = run(&self.ffprobe, &args, Stdout::Collect, None).await?;
-        if !f.status.success() {
-            return Err(EngineError::Failed {
-                code: f.status.code(),
-                stderr_tail: f.stderr_tail,
-            });
+        let f = run(&self.ffprobe, &args, Stdout::All, None)
+            .await?
+            .check()?;
+        let parsed = f
+            .stdout
+            .as_deref()
+            .and_then(|out| probe::parse(&String::from_utf8_lossy(out)));
+        match parsed {
+            Some(p) => Ok(p),
+            None => Err(f.parse_error("ffprobe JSON")),
         }
-        probe::parse(&String::from_utf8_lossy(&f.stdout)).ok_or(EngineError::Parse {
-            what: "ffprobe JSON",
-            stderr_tail: f.stderr_tail,
-        })
     }
 
     async fn measure(
@@ -311,8 +373,8 @@ impl Engine for FfmpegEngine {
         cancel: &CancellationToken,
     ) -> Result<Measurement, EngineError> {
         let args = measure_args(input, p);
-        let f = run(&self.ffmpeg, &args, Stdout::Collect, Some(cancel)).await?;
-        loudnorm_result(f)
+        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel)).await?;
+        measure_result(f)
     }
 
     async fn normalize(
@@ -321,19 +383,31 @@ impl Engine for FfmpegEngine {
         progress: &mpsc::Sender<f32>,
         cancel: &CancellationToken,
     ) -> Result<Measurement, EngineError> {
-        if !job.measured.input_i.is_finite() {
+        if job.measured.input_i == f64::NEG_INFINITY {
             return Err(EngineError::Silent);
+        }
+        if !job.gain.gain_db.is_finite() {
+            return Err(EngineError::Parse {
+                what: "gain plan (not finite)",
+                stderr_tail: String::new(),
+            });
         }
         let args = normalize_args(job);
         let state = Progress::new(job.duration);
-        let f = run(
+        run(
             &self.ffmpeg,
             &args,
             Stdout::Progress(state, progress.clone()),
             Some(cancel),
         )
-        .await?;
-        loudnorm_result(f)
+        .await?
+        .check()?;
+        Ok(Measurement {
+            output_i: Some(job.gain.expected_i),
+            output_tp: Some(job.gain.expected_tp),
+            normalization_type: Some(NormalizationType::Linear),
+            ..job.measured
+        })
     }
 
     async fn self_check(&self) -> Result<EngineInfo, EngineError> {
@@ -361,7 +435,20 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
-    use crate::engine::NormalizationType;
+    use crate::engine::{GainPlan, plan_gain};
+
+    fn measurement(i: f64, tp: f64) -> Measurement {
+        Measurement {
+            input_i: i,
+            input_tp: tp,
+            input_lra: 0.0,
+            input_thresh: i - 10.0,
+            target_offset: 0.0,
+            output_i: None,
+            output_tp: None,
+            normalization_type: None,
+        }
+    }
 
     #[test]
     fn numbers_are_plain_decimals() {
@@ -370,7 +457,9 @@ mod tests {
         assert_eq!(num(0.000_01), "0");
         assert_eq!(num(-0.000_1), "0");
         assert_eq!(num(11.5), "11.5");
+        assert_eq!(num(100.0), "100");
         assert_eq!(num(1e-7), "0");
+        assert_eq!(num(1e7), "10000000");
     }
 
     #[test]
@@ -393,6 +482,9 @@ mod tests {
                 "0:a:0",
                 "-af",
                 "loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
+                "-progress",
+                "pipe:1",
+                "-nostats",
                 "-f",
                 "null",
                 "-",
@@ -402,25 +494,17 @@ mod tests {
 
     #[test]
     fn normalize_command() {
+        let measured = measurement(-25.13, -15.14);
         let job = NormalizeJob {
             input: "in.flac".into(),
             output: "out.flac".into(),
-            params: LoudnormParams {
-                i: -14.0,
-                tp: -1.0,
-                lra: 11.0,
+            measured,
+            gain: GainPlan {
+                gain_db: 11.13,
+                limited_by_peak: false,
+                expected_i: -14.0,
+                expected_tp: -4.01,
             },
-            measured: Measurement {
-                input_i: -25.13,
-                input_tp: -15.14,
-                input_lra: 0.0,
-                input_thresh: -35.13,
-                target_offset: 0.01,
-                output_i: None,
-                output_tp: None,
-                normalization_type: Some(NormalizationType::Dynamic),
-            },
-            sample_rate: 44_100,
             duration: Some(1.0),
             codec_args: os(&["-c:a", "flac"]),
             container_args: os(&["-f", "flac"]),
@@ -439,10 +523,7 @@ mod tests {
                 "-map_metadata",
                 "0",
                 "-af",
-                "loudnorm=I=-14:TP=-1:LRA=11:measured_I=-25.13:measured_TP=-15.14:\
-                 measured_LRA=0:measured_thresh=-35.13:offset=0.01:linear=true:print_format=json",
-                "-ar",
-                "44100",
+                "volume=11.13dB",
                 "-c:a",
                 "flac",
                 "-f",
@@ -456,6 +537,17 @@ mod tests {
                 "out.flac",
             ]
         );
+        // Negative gains format the same way.
+        let mut quieter = job.clone();
+        quieter.gain = plan_gain(
+            &measurement(-6.0, 0.5),
+            &LoudnormParams {
+                i: -14.0,
+                tp: -1.0,
+                lra: 11.0,
+            },
+        );
+        assert!(normalize_args(&quieter).contains(&OsString::from("volume=-8dB")));
     }
 
     #[test]
@@ -472,6 +564,14 @@ mod tests {
     }
 
     #[test]
+    fn out_time_from_progress() {
+        let p = b"out_time_us=100000\nprogress=continue\nout_time_us=300000\nout_time=00:00:00.3\nprogress=end\n";
+        assert_eq!(last_out_time_us(p), Some(300_000));
+        assert_eq!(last_out_time_us(b"out_time_us=N/A\n"), None);
+        assert_eq!(last_out_time_us(b""), None);
+    }
+
+    #[test]
     fn stderr_tail_is_bounded() {
         let mut big = vec![b'x'; STDERR_TAIL_MAX * 3];
         big.extend_from_slice("é end".as_bytes());
@@ -482,5 +582,20 @@ mod tests {
         let mut cut = vec![0xA9u8];
         cut.extend_from_slice(b"abc");
         assert_eq!(tail_string(&cut), "abc");
+        // Invalid bytes become 3-byte U+FFFD; the cap still holds.
+        let invalid = vec![0xFFu8; STDERR_TAIL_MAX * 2];
+        assert!(tail_string(&invalid).len() <= STDERR_TAIL_MAX);
+        let mut mixed = vec![0xFFu8; STDERR_TAIL_MAX];
+        mixed.extend_from_slice(b"tail");
+        let t = tail_string(&mixed);
+        assert!(t.len() <= STDERR_TAIL_MAX, "{}", t.len());
+        assert!(t.ends_with("tail"));
+    }
+
+    #[tokio::test]
+    async fn read_all_caps_but_drains() {
+        let data = vec![7u8; 1000];
+        assert_eq!(read_all(&data[..], 1000).await.unwrap().len(), 1000);
+        assert_eq!(read_all(&data[..], 999).await, None);
     }
 }
