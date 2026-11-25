@@ -20,3 +20,10 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 ## Status
 
 Phase 0: engine and core design settled. UI framework (GPUI vs Tauri + Svelte) to be decided by the spike in build plan §1a. No code yet.
+
+## Build
+
+```
+cargo nextest run          # tests
+cargo xtask <cmd>          # fetch-engine | verify-engine | gen-fixtures
+```
