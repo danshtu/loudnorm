@@ -1,0 +1,40 @@
+START version=0.1.0 os=linux arch=x86_64
+LOG INFO gpui_linux::linux::x11::client: XInput version: 2.4, gesture support: true
+LOG ERROR gpui_linux::linux::x11::client: Found no xinput mouse pointers.
+LOG INFO gpui_linux::linux::x11::client: x11: compositor present: false, gtk_frame_extents_supported: false
+LOG INFO gpui_linux::linux::x11::client: Using RandR scale factor: 1
+LOG WARN gpui::text_system: failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+LOG INFO gpui_component::theme::system_font: UI font ".SystemUIFont" resolves to "Adwaita Sans", naming it on the theme.
+LOG WARN gpui_component::theme::mono_font: Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+LOG INFO gpui_linux::linux::x11::window: Using Visual { id: 64, colormap: 0, depth: 32 }
+LOG INFO gpui_linux::linux::x11::window: Creating colormap 4194306
+LOG INFO wgpu_hal::vulkan::adapter: Found 2 cooperative matrix configurations supported by wgpu
+LOG INFO gpui_wgpu::wgpu_context: Found 2 GPU adapter(s):
+LOG INFO gpui_wgpu::wgpu_context:   - llvmpipe (LLVM 23.1.4, 256 bits) (vendor=0x10005, device=0x0000, backend=Vulkan, type=Cpu)
+LOG INFO gpui_wgpu::wgpu_context:   - llvmpipe (LLVM 23.1.4, 256 bits) (vendor=0x10005, device=0x0000, backend=Gl, type=Cpu)
+LOG INFO gpui_wgpu::wgpu_context: Testing adapter: llvmpipe (LLVM 23.1.4, 256 bits) (Vulkan)...
+LOG INFO gpui_wgpu::wgpu_context: Selected GPU (passed configuration test): llvmpipe (LLVM 23.1.4, 256 bits) (Vulkan)
+LOG INFO gpui_wgpu::wgpu_context: Selected GPU adapter: "llvmpipe (LLVM 23.1.4, 256 bits)" (Vulkan)
+, 117, 115, 0, 0, 0, 2, 1, 115, 0, 20, 0, 0, 0, 111, 114, 103, 46, 102, 114, 101, 101, 100, 101, 115, 107, 116, 111, 112, 46, 68, 66, 117, 115, 0, 0, 0, 0, 3, 1, 115, 0, 5, 0, 0, 0, 72, 101, 108, 108, 111, 0, 0, 0, 6, 1, 115, 0, 20, 0, 0, 0, 111, 114, 103, 46, 102, 114, 101, 101, 100, 101, 115, 107, 116, 111, 112, 46, 68, 66, 117, 115, 0, 0, 0, 0])
+LOG WARN gpui::text_system: failed to load font Font { family: "monospace", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+APPEARANCE Light
+LOG INFO gpui_linux::linux::platform: activate is not implemented on Linux, ignoring the call
+FIRST_FRAME_MS=104
+GPU Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+APPEARANCE Light
+ENGINE ok path=/home/theo/.paseo/worktrees/1bo6qpme/loudnorm-sp-gpui/spikes/gpui-shell/target/release/ffmpeg version="ffmpeg version 0.0-loudnorm-spike-placeholder (linux x86_64)"
+REVEAL path="/tmp/loudnorm-gpui-spike-demo/привет мир.ogg"
+LOG ERROR gpui_linux::linux::platform: Failed to open with dbus: A portal frontend implementing `org.freedesktop.portal.OpenURI` was not found
+REVEAL path="/tmp/loudnorm-gpui-spike-demo/привет мир.ogg"
+BROWSE count=4
+BROWSE path="/tmp/loudnorm-manual/привет мир.ogg" exists=true is_file=true
+BROWSE path="/tmp/loudnorm-manual/Ünïcödé — 日本語 mix.flac" exists=true is_file=true
+BROWSE path="/tmp/loudnorm-manual/tést 音楽 file (1).wav" exists=true is_file=true
+BROWSE path="/tmp/loudnorm-manual/space & quote's [x].mp3" exists=true is_file=true
+BROWSE added=4 duplicates=0 rejected=0
+CLOSE blocked pending=4, asking
+BATCH finished summary="7 of 10 done, 2 failed, 1 cancelled" window_active=true notify_enabled=true
+CLOSE prompt answer=Some(1)
+CLOSE blocked pending=1, asking
+CLOSE prompt answer=Some(0)
+EXIT last window closed

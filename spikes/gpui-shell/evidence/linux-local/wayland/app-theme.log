@@ -1,0 +1,14 @@
+START version=0.1.0 os=linux arch=x86_64
+LOG WARN gpui::text_system: failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+LOG WARN gpui_component::theme::mono_font: Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+DEMO rows=6 dir="/tmp/loudnorm-gpui-spike-demo"
+LOG WARN gpui::text_system: failed to load font Font { family: "monospace", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+APPEARANCE Light
+FIRST_FRAME_MS=92
+GPU Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+APPEARANCE Light
+APPEARANCE Light
+APPEARANCE Light
+ENGINE ok path=/home/theo/.paseo/worktrees/1bo6qpme/loudnorm-sp-gpui/spikes/gpui-shell/target/release/ffmpeg version="ffmpeg version 0.0-loudnorm-spike-placeholder (linux x86_64)"
+APPEARANCE Dark
+APPEARANCE Light

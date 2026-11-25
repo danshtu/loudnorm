@@ -1,0 +1,35 @@
+method call time=1795642399.193660 sender=:1.15 -> destination=org.freedesktop.Notifications serial=2 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "Loudnorm GPUI Spike"
+   string ""
+   string "Batch finished"
+   string "3 of 5 done, 2 failed"
+--
+method call time=1795642416.983845 sender=:1.2 -> destination=org.freedesktop.portal.Desktop serial=47 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.portal.OpenURI; member=OpenDirectory
+   string ""
+   file descriptor
+         inode: 128566
+         type: file
+         string "handle_token"
+      )
+--
+method call time=1795642416.984468 sender=:1.4 -> destination=org.freedesktop.FileManager1 serial=111 path=/org/freedesktop/FileManager1; interface=org.freedesktop.FileManager1; member=ShowItems
+      string "file:///tmp/loudnorm-wl/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav"
+   string ""
+method return time=1795642417.002183 sender=:1.12 -> destination=:1.4 serial=106 reply_serial=111
+signal time=1795642417.002388 sender=:1.4 -> destination=:1.2 serial=112 path=/org/freedesktop/portal/desktop/request/1_2/ashpd_tCt1el1qgd; interface=org.freedesktop.portal.Request; member=Response
+method call time=1795642460.097992 sender=:1.2 -> destination=org.freedesktop.portal.Desktop serial=50 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.DBus.Properties; member=GetAll
+--
+method call time=1795642460.098849 sender=:1.2 -> destination=org.freedesktop.portal.Desktop serial=57 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.portal.FileChooser; member=OpenFile
+   string ""
+   string "Open File"
+         string "handle_token"
+      )
+         string "accept_label"
+--
+method call time=1795642460.099346 sender=:1.4 -> destination=:1.7 serial=118 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.impl.portal.FileChooser; member=OpenFile
+   object path "/org/freedesktop/portal/desktop/request/1_2/ashpd_x4kXDhYtjZ"
+   string ""
+   string ""
+   string "Open File"
+         string "accept_label"
+      )

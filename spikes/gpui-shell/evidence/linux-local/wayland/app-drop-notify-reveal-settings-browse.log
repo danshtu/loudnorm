@@ -1,0 +1,38 @@
+START version=0.1.0 os=linux arch=x86_64
+LOG WARN gpui::text_system: failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+LOG WARN gpui_component::theme::mono_font: Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+APPEARANCE Light
+FIRST_FRAME_MS=100
+GPU Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+APPEARANCE Light
+APPEARANCE Light
+ENGINE ok path=/home/theo/.paseo/worktrees/1bo6qpme/loudnorm-sp-gpui/spikes/gpui-shell/target/release/ffmpeg version="ffmpeg version 0.0-loudnorm-spike-placeholder (linux x86_64)"
+APPEARANCE Light
+HOVER paths=7
+DROP count=7
+DROP path="/tmp/loudnorm-wl/a folder" exists=true is_file=false
+DROP path="/tmp/loudnorm-wl/broken recording.wav" exists=true is_file=true
+DROP path="/tmp/loudnorm-wl/notes.txt" exists=true is_file=true
+DROP path="/tmp/loudnorm-wl/space & quote's [x].mp3" exists=true is_file=true
+DROP path="/tmp/loudnorm-wl/tést 音楽 file (1).wav" exists=true is_file=true
+DROP path="/tmp/loudnorm-wl/Ünïcödé — 日本語 mix.flac" exists=true is_file=true
+DROP path="/tmp/loudnorm-wl/привет мир.ogg" exists=true is_file=true
+DROP added=5 duplicates=0 rejected=2
+BATCH finished summary="3 of 5 done, 2 failed" window_active=false notify_enabled=true
+NOTIFY sent body="3 of 5 done, 2 failed"
+REVEAL path="/tmp/loudnorm-wl/tést 音楽 file (1).wav"
+SETTING preset="Podcast (−16 LUFS)"
+SETTING preset="Custom"
+SETTING custom_lufs=-5
+SETTING custom_lufs=-18
+SETTING custom_lufs=-18
+SETTING custom_lufs=-18.5
+SETTING custom_lufs=-18
+SETTING notify=false
+BROWSE count=2
+BROWSE path="/tmp/loudnorm-manual/привет мир.ogg" exists=true is_file=true
+BROWSE path="/tmp/loudnorm-manual/tést 音楽 file (1).wav" exists=true is_file=true
+BROWSE added=2 duplicates=0 rejected=0
+BATCH finished summary="5 of 7 done, 2 failed" window_active=true notify_enabled=false
+CLOSE allowed pending=0
+EXIT last window closed

@@ -1,0 +1,13 @@
+method call sender=:1.18 -> destination=org.freedesktop.portal.Desktop serial=48 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.portal.OpenURI; member=OpenDirectory
+method call sender=:1.26 -> destination=org.freedesktop.FileManager1 serial=120 path=/org/freedesktop/FileManager1; interface=org.freedesktop.FileManager1; member=ShowItems
+      string "file:///tmp/loudnorm-gpui-spike-demo/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82%20%D0%BC%D0%B8%D1%80.ogg"
+method call sender=:1.18 -> destination=org.freedesktop.portal.Desktop serial=62 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.portal.FileChooser; member=OpenFile
+method call sender=:1.26 -> destination=:1.28 serial=127 path=/org/freedesktop/portal/desktop; interface=org.freedesktop.impl.portal.FileChooser; member=OpenFile
+               string "file:///tmp/loudnorm-manual/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82%20%D0%BC%D0%B8%D1%80.ogg"
+               string "file:///tmp/loudnorm-manual/%C3%9Cn%C3%AFc%C3%B6d%C3%A9%20%E2%80%94%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20mix.flac"
+               string "file:///tmp/loudnorm-manual/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav"
+               string "file:///tmp/loudnorm-manual/space%20&%20quote's%20%5Bx%5D.mp3"
+               string "file:///tmp/loudnorm-manual/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82%20%D0%BC%D0%B8%D1%80.ogg"
+               string "file:///tmp/loudnorm-manual/%C3%9Cn%C3%AFc%C3%B6d%C3%A9%20%E2%80%94%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20mix.flac"
+               string "file:///tmp/loudnorm-manual/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav"
+               string "file:///tmp/loudnorm-manual/space%20&%20quote's%20%5Bx%5D.mp3"
