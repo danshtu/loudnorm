@@ -55,13 +55,13 @@ pids+=($!)
 "$BIN" > "$OUT/app.log" 2>&1 &
 app=$!
 pids+=($app)
-app_win=$(xdotool search --sync --name '^Loudnorm GPUI Spike$' | head -1)
+app_win=$(timeout 20 xdotool search --sync --name '^Loudnorm GPUI Spike$' | head -1)
 xdotool windowmove "$app_win" 760 40
 sleep 2
 
-thunar --no-daemon "$dir" > "$OUT/thunar.log" 2>&1 &
+thunar "$dir" > "$OUT/thunar.log" 2>&1 &
 pids+=($!)
-th_win=$(xdotool search --sync --class 'Thunar' | tail -1)
+th_win=$(timeout 20 xdotool search --sync --onlyvisible --class 'Thunar' | tail -1)
 xdotool windowmove "$th_win" 0 40 windowsize "$th_win" 720 600
 sleep 3
 shot 00-start
@@ -72,7 +72,7 @@ sleep 1
 
 # Drag from the first icon into the app window with the real pointer.
 # Icon coordinates come from the screenshot of Thunar's icon view at 720x600.
-FROM_X=${FROM_X:-80} FROM_Y=${FROM_Y:-200}
+FROM_X=${FROM_X:-373} FROM_Y=${FROM_Y:-150}
 TO_X=${TO_X:-1140} TO_Y=${TO_Y:-300}
 xdotool mousemove "$FROM_X" "$FROM_Y" sleep 0.3 mousedown 1
 for i in $(seq 1 30); do

@@ -59,6 +59,9 @@ jobs:
       - name: Install cargo-packager
         run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
       - name: Package (.deb, .AppImage)
+        # linuxdeploy's bundled strip fails on some newer system libs.
+        env:
+          NO_STRIP: "1"
         run: cargo packager -c packaging/linux.toml
       - name: Inspect packages
         run: |
@@ -121,7 +124,8 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)
           chmod 700 "$XDG_RUNTIME_DIR"
-          weston --backend=headless --renderer=pixman --width=1280 --height=800 \
+          # GPUI panics on a compositor without wl_seat; headless needs --fake-seat.
+          weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
             --socket=wayland-1 --debug --idle-time=0 > "$OUT/weston.log" 2>&1 &
           sleep 3
           env -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
