@@ -1,0 +1,276 @@
+name: GPUI spike
+
+# Build plan §1a. Manual only: macOS minutes bill at 10x, so the spike gets at
+# most 3 runs. Builds the packages on all 3 OSes, installs them, launches the
+# app headless without a GPU, and uploads packages, logs and screenshots.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PACKAGER_VERSION: 0.11.8
+  OUT: target/spike-out
+
+defaults:
+  run:
+    shell: bash
+    working-directory: spikes/gpui-shell
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../../rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-shell -> target
+          shared-key: spike-linux
+      - name: System packages (build + headless run)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev \
+            xvfb mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri weston \
+            imagemagick fonts-noto-cjk x11-utils
+      - name: Build, lint, test
+        run: |
+          cargo build --release --locked
+          cargo clippy --locked -- -D warnings
+          cargo test --release --locked
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (.deb, .AppImage)
+        run: cargo packager -c packaging/linux.toml
+      - name: Inspect packages
+        run: |
+          mkdir -p "$OUT"
+          {
+            echo "## sizes (bytes)"
+            stat -c '%s %n' target/release/loudnorm-gpui-spike target/release/ffmpeg target/packages/*.deb target/packages/*.AppImage
+            echo "## deb info"; dpkg-deb -I target/packages/*.deb
+            echo "## deb contents"; dpkg-deb -c target/packages/*.deb
+            echo "## ldd"; ldd target/release/loudnorm-gpui-spike
+          } | tee "$OUT/linux-packages.txt"
+          dpkg-deb -c target/packages/*.deb | grep -q 'usr/lib/loudnorm-gpui-spike/ffmpeg'
+          appimage=$(ls target/packages/*.AppImage)
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/spikes/gpui-shell/$appimage" --appimage-extract >/dev/null)
+          ls -la "$RUNNER_TEMP/squashfs-root/usr/lib/loudnorm-gpui-spike/" | tee -a "$OUT/linux-packages.txt"
+      - name: Install the .deb
+        run: sudo apt-get install -y "./$(ls target/packages/*.deb)"
+      - name: X11 launch on Xvfb, software rendering (no GPU)
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          sleep 2
+          export DISPLAY=:99
+          # Installed .deb: proves the sidecar resolves in the installed layout.
+          loudnorm-gpui-spike --demo --exit-after 30 > "$OUT/linux-x11.log" 2>&1 &
+          pid=$!
+          sleep 15
+          import -window root "$OUT/screenshot-linux-x11.png"
+          wait "$pid"; echo "exit=$?" >> "$OUT/linux-x11.log"
+          cat "$OUT/linux-x11.log"
+          grep -q '^FIRST_FRAME_MS=' "$OUT/linux-x11.log"
+          grep -q '^ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg' "$OUT/linux-x11.log"
+
+          # AppImage, extracted (no FUSE on the runner).
+          "$RUNNER_TEMP/squashfs-root/AppRun" --exit-after 8 > "$OUT/linux-appimage.log" 2>&1 || true
+          cat "$OUT/linux-appimage.log"
+
+          # Cold start: process start to first frame, 5 runs.
+          for i in 1 2 3 4 5; do
+            s=$(date +%s%N)
+            loudnorm-gpui-spike --exit-after-first-frame | grep '^FIRST_FRAME_MS='
+            e=$(date +%s%N); echo "wall_ms=$(( (e - s) / 1000000 ))"
+          done | tee "$OUT/linux-cold-start.txt"
+
+          # Idle CPU over 30 s with an empty window.
+          loudnorm-gpui-spike > /dev/null 2>&1 &
+          pid=$!
+          sleep 5
+          t0=$(awk '{print $14 + $15}' /proc/$pid/stat)
+          sleep 30
+          t1=$(awk '{print $14 + $15}' /proc/$pid/stat)
+          rss=$(awk '/VmRSS/ {print $2}' /proc/$pid/status)
+          kill "$pid"
+          echo "idle_cpu_ticks_30s=$((t1 - t0)) clk_tck=$(getconf CLK_TCK) rss_kb=$rss" | tee "$OUT/linux-idle.txt"
+          kill %1 || true
+      - name: Wayland launch on weston --backend=headless (best effort)
+        continue-on-error: true
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --renderer=pixman --width=1280 --height=800 \
+            --socket=wayland-1 --debug --idle-time=0 > "$OUT/weston.log" 2>&1 &
+          sleep 3
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+            loudnorm-gpui-spike --demo --exit-after 30 > "$OUT/linux-wayland.log" 2>&1 &
+          pid=$!
+          sleep 15
+          (cd "$OUT" && WAYLAND_DISPLAY=wayland-1 weston-screenshooter) || echo "screenshooter failed"
+          ls "$OUT"/wayland-screenshot-*.png && mv "$OUT"/wayland-screenshot-*.png "$OUT/screenshot-linux-wayland.png"
+          wait "$pid"; echo "exit=$?" >> "$OUT/linux-wayland.log"
+          cat "$OUT/linux-wayland.log"
+          grep -q '^FIRST_FRAME_MS=' "$OUT/linux-wayland.log"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: spike-linux
+          retention-days: 14
+          path: |
+            spikes/gpui-shell/target/packages/*.deb
+            spikes/gpui-shell/target/packages/*.AppImage
+            spikes/gpui-shell/target/spike-out/
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../../rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-shell -> target
+          shared-key: spike-macos
+      - name: Build
+        run: cargo build --release --locked
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (.dmg), ad-hoc signed if cargo-packager allows it
+        run: |
+          mkdir -p packaging/bin "$OUT"
+          cp target/release/ffmpeg packaging/bin/ffmpeg-aarch64-apple-darwin
+          if cargo packager -c packaging/macos-adhoc.toml; then
+            echo "packaging=adhoc-signed" | tee "$OUT/macos-signing.txt"
+          else
+            echo "packaging=adhoc FAILED, retrying unsigned" | tee "$OUT/macos-signing.txt"
+            rm -rf target/packages
+            cargo packager -c packaging/macos.toml
+            echo "packaging=unsigned (linker-signed binaries only)" | tee -a "$OUT/macos-signing.txt"
+          fi
+      - name: Inspect the .dmg
+        run: |
+          dmg=$(ls target/packages/*.dmg)
+          hdiutil attach "$dmg" -nobrowse -mountpoint /Volumes/spike
+          app="/Volumes/spike/Loudnorm GPUI Spike.app"
+          {
+            echo "## sizes (bytes)"
+            stat -f '%z %N' target/release/loudnorm-gpui-spike target/release/ffmpeg "$dmg"
+            echo "## bundle"; ls -la "$app/Contents/MacOS"
+            echo "## codesign app"; codesign -dv --verbose=2 "$app" 2>&1 || true
+            echo "## codesign ffmpeg"; codesign -dv --verbose=2 "$app/Contents/MacOS/ffmpeg" 2>&1 || true
+            echo "## verify"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1 || true
+            echo "## otool"; otool -L "$app/Contents/MacOS/loudnorm-gpui-spike"
+          } | tee "$OUT/macos-packages.txt"
+          test -x "$app/Contents/MacOS/ffmpeg"
+          cp -R "$app" "$RUNNER_TEMP/"
+          hdiutil detach /Volumes/spike
+      - name: Launch from the bundle (runner as-is)
+        run: |
+          bin="$RUNNER_TEMP/Loudnorm GPUI Spike.app/Contents/MacOS/loudnorm-gpui-spike"
+          "$bin" --demo --exit-after 30 > "$OUT/macos.log" 2>&1 &
+          pid=$!
+          sleep 15
+          screencapture -x "$OUT/screenshot-macos.png" || echo "screencapture failed"
+          wait "$pid"; echo "exit=$?" >> "$OUT/macos.log"
+          cat "$OUT/macos.log"
+          for i in 1 2 3; do
+            s=$(python3 -c 'import time; print(time.time_ns())')
+            "$bin" --exit-after-first-frame | grep '^FIRST_FRAME_MS='
+            e=$(python3 -c 'import time; print(time.time_ns())'); echo "wall_ms=$(( (e - s) / 1000000 ))"
+          done | tee "$OUT/macos-cold-start.txt"
+          grep -q '^FIRST_FRAME_MS=' "$OUT/macos.log"
+          grep -q '^ENGINE ok path=.*Contents/MacOS/ffmpeg' "$OUT/macos.log"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: spike-macos
+          retention-days: 14
+          path: |
+            spikes/gpui-shell/target/packages/*.dmg
+            spikes/gpui-shell/target/spike-out/
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../../rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-shell -> target
+          shared-key: spike-windows
+      - name: Build
+        run: cargo build --release --locked
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (NSIS .exe)
+        run: |
+          mkdir -p packaging/bin "$OUT"
+          cp target/release/ffmpeg.exe packaging/bin/ffmpeg-x86_64-pc-windows-msvc.exe
+          cargo packager -c packaging/windows.toml
+          ls -la target/packages
+      - name: Install silently and inspect
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem target/packages/*-setup.exe, target/packages/*.exe | Select-Object -First 1).FullName
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          $dir = Join-Path $env:LOCALAPPDATA 'Loudnorm GPUI Spike'
+          "## sizes (bytes)" | Tee-Object -FilePath "$env:OUT/windows-packages.txt"
+          Get-Item target/release/loudnorm-gpui-spike.exe, target/release/ffmpeg.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          "## install dir $dir" | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          Get-ChildItem $dir | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          if (-not (Test-Path (Join-Path $dir 'ffmpeg.exe'))) { throw 'ffmpeg.exe missing from install dir' }
+          "## display adapters" | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) | $($_.DriverVersion)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+      - name: Launch the installed app (WARP / basic display adapter)
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Loudnorm GPUI Spike\loudnorm-gpui-spike.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--demo','--exit-after','30' -PassThru `
+            -RedirectStandardOutput "$env:OUT/windows.log" -RedirectStandardError "$env:OUT/windows.err.log"
+          Start-Sleep -Seconds 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:OUT/screenshot-windows.png")
+          $p.WaitForExit()
+          "exit=$($p.ExitCode)" | Add-Content "$env:OUT/windows.log"
+          Get-Content "$env:OUT/windows.log", "$env:OUT/windows.err.log"
+          1..3 | ForEach-Object {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $q = Start-Process -FilePath $exe -ArgumentList '--exit-after-first-frame' -PassThru -Wait `
+              -RedirectStandardOutput "$env:OUT/cold-$_.log"
+            "$(Select-String -Path "$env:OUT/cold-$_.log" -Pattern '^FIRST_FRAME_MS=' | ForEach-Object Line) wall_ms=$($sw.ElapsedMilliseconds)"
+          } | Tee-Object -FilePath "$env:OUT/windows-cold-start.txt"
+          if (-not (Select-String -Path "$env:OUT/windows.log" -Pattern '^FIRST_FRAME_MS=' -Quiet)) { throw 'no first frame' }
+          if (-not (Select-String -Path "$env:OUT/windows.log" -Pattern '^ENGINE ok' -Quiet)) { throw 'engine not found' }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: spike-windows
+          retention-days: 14
+          path: |
+            spikes/gpui-shell/target/packages/*.exe
+            spikes/gpui-shell/target/spike-out/
