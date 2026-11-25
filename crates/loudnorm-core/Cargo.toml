@@ -10,8 +10,20 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 directories = "6.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["process", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
+tokio-util = "0.7.20"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+sysinfo = "0.40.4"

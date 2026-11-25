@@ -1,0 +1,405 @@
+//! The audio engine: the pinned FFmpeg, run as a separate process.
+//!
+//! [`Engine`] is the frozen interface (build plan §3); [`FfmpegEngine`] is the
+//! real implementation. The pipeline and queue only see the trait, so their
+//! tests can use a fake engine (D-04).
+//!
+//! This module runs the engine, parses what it prints, reports progress and
+//! cancels it. It has no pipeline logic: it does not name outputs, check
+//! inputs, pick codecs or turn errors into user messages (that is P3).
+//!
+//! # Two passes, linear only (handoff decision 2, D-27)
+//!
+//! 1. **Measure:** `ffmpeg -hide_banner -nostdin -i <in> -map 0:a:0 -af
+//!    loudnorm=I=..:TP=..:LRA=..:print_format=json -progress pipe:1 -nostats
+//!    -f null -`. loudnorm's EBU R128 measurement gives the "before" values;
+//!    `-progress` gives the decoded length, which tells "too short" from
+//!    "silent".
+//! 2. **Normalize:** [`plan_gain`] turns the measurement into one gain, capped
+//!    so the true peak stays at least 0.1 dB under the ceiling, and ffmpeg
+//!    applies it with `-af volume=<gain>dB` (plus `-map 0:a:0 -map_metadata 0`,
+//!    the caller's codec and container arguments, `-progress pipe:1 -nostats
+//!    -stats_period 0.1 -y <out>`). No resampling happens, so the source
+//!    sample rate is untouched and no `-ar` is needed. loudnorm's own second
+//!    pass is not used: it falls back to dynamic mode on its own (for example
+//!    whenever the measured LRA is 0), and its dynamic output overshoots the
+//!    ceiling once resampled back to the source rate.
+//!
+//! # Process control (handoff §5, decision 5)
+//!
+//! - **Cancel:** the child is killed and its exit is awaited before
+//!   [`EngineError::Cancelled`] is returned.
+//! - **Dropped futures:** every child is spawned with `kill_on_drop(true)`.
+//! - **App death:** on Linux each child gets `PR_SET_PDEATHSIG(SIGKILL)`; on
+//!   Windows each child is put in a process-wide Job Object with
+//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. **macOS has no such mechanism**: an
+//!   engine child can outlive a force-quit app. The crash journal and launch
+//!   sweep (P3/P6, D-07) cover that gap.
+
+mod ffmpeg;
+mod loudnorm_json;
+mod probe;
+mod process;
+mod progress;
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+pub use ffmpeg::FfmpegEngine;
+
+/// The FFmpeg release the app is pinned to. [`Engine::self_check`] refuses any
+/// other version. A test keeps this equal to `version` in
+/// `engine/engine.lock.toml`.
+pub const PINNED_FFMPEG_VERSION: &str = "9.1";
+
+/// At most this many bytes of the engine's stderr are kept for errors.
+pub const STDERR_TAIL_MAX: usize = 64 * 1024;
+
+/// What `ffprobe` reports about an input file, from its **first audio
+/// stream** and its container.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    /// `true` if the file has at least one audio stream. When `false`, the
+    /// stream fields below are empty or zero.
+    pub has_audio: bool,
+    /// FFmpeg codec name, for example `pcm_s24le`, `flac`, `mp3`, `aac`.
+    pub codec: String,
+    /// Sample rate in Hz.
+    pub sample_rate: u32,
+    /// Number of channels.
+    pub channels: u32,
+    /// FFmpeg sample format, for example `s16`, `s32`, `fltp`.
+    pub sample_fmt: Option<String>,
+    /// Bits per sample of the source when the codec has a fixed depth (PCM,
+    /// FLAC, ALAC). `None` for lossy codecs.
+    pub bits_per_sample: Option<u32>,
+    /// Bit rate in bit/s: the stream's if known, otherwise the container's.
+    pub bit_rate: Option<u64>,
+    /// Duration in seconds: the stream's if known, otherwise the container's.
+    pub duration: Option<f64>,
+    /// Container format as ffprobe names it, for example `wav` or
+    /// `mov,mp4,m4a,3gp,3g2,mj2`.
+    pub format_name: String,
+}
+
+/// Loudness targets (EBU R128): passed to `loudnorm` in the measure pass
+/// and used by [`plan_gain`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoudnormParams {
+    /// Integrated loudness target, LUFS (`I`).
+    pub i: f64,
+    /// Maximum true peak, dBTP (`TP`).
+    pub tp: f64,
+    /// Loudness range target, LU (`LRA`). Only loudnorm sees it; a linear
+    /// gain does not change the range.
+    pub lra: f64,
+}
+
+/// How `loudnorm` processed the audio in a normalize pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalizationType {
+    /// A single gain was applied (`linear=true` succeeded).
+    Linear,
+    /// `loudnorm` fell back to dynamic processing, usually because linear
+    /// gain would have broken the true-peak ceiling. Worth logging.
+    Dynamic,
+}
+
+/// The JSON `loudnorm` prints with `print_format=json`.
+///
+/// From a measure pass, the `input_*` values describe the source; `input_i`
+/// is the "before" number. From a normalize pass, `output_i` is the "after"
+/// number. Values can be infinite: silence measures `-inf`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measurement {
+    /// Integrated loudness of the input, LUFS.
+    pub input_i: f64,
+    /// True peak of the input, dBTP.
+    pub input_tp: f64,
+    /// Loudness range of the input, LU.
+    pub input_lra: f64,
+    /// Gating threshold of the input, LUFS.
+    pub input_thresh: f64,
+    /// Offset gain `loudnorm` suggests for its own second pass, LU (unused,
+    /// kept for the log).
+    pub target_offset: f64,
+    /// Integrated loudness of the output, LUFS. From a measure pass: what
+    /// loudnorm predicts for its own processing (informational). From
+    /// [`Engine::normalize`]: [`GainPlan::expected_i`], **computed** from the
+    /// measurement and the gain, not re-measured.
+    pub output_i: Option<f64>,
+    /// True peak of the output, dBTP. From a measure pass: loudnorm's
+    /// prediction. From [`Engine::normalize`]: [`GainPlan::expected_tp`],
+    /// the measured input true peak plus the gain (**computed**, not
+    /// re-measured; exact for linear gain before any lossy encoding).
+    pub output_tp: Option<f64>,
+    /// From a measure pass: what loudnorm would have done. From
+    /// [`Engine::normalize`]: always [`NormalizationType::Linear`] (D-27).
+    pub normalization_type: Option<NormalizationType>,
+}
+
+/// Safety margin under the true-peak ceiling, dB (D-27).
+pub const PEAK_MARGIN_DB: f64 = 0.1;
+
+/// The single gain the normalize pass applies, from [`plan_gain`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GainPlan {
+    /// Gain to apply, dB. Negative values make the file quieter.
+    pub gain_db: f64,
+    /// `true` when reaching the loudness target would have pushed the true
+    /// peak over the ceiling, so the gain was lowered: the output ends up
+    /// quieter than the target (the UI may show "limited by peak ceiling").
+    pub limited_by_peak: bool,
+    /// Integrated loudness after the gain, LUFS: `input_i + gain_db`.
+    pub expected_i: f64,
+    /// True peak after the gain, dBTP: `input_tp + gain_db`.
+    pub expected_tp: f64,
+}
+
+/// Plans the linear gain for one file (D-27).
+///
+/// `gain = params.i − measured.input_i`, capped at
+/// `params.tp − measured.input_tp − PEAK_MARGIN_DB` so the true peak stays
+/// under the ceiling. Linear gain scales loudness and true peak by the same
+/// number of dB, so `expected_i` and `expected_tp` follow directly. Gains
+/// can be negative (loud sources are turned down). The loudness range does
+/// not matter for linear gain and is ignored.
+///
+/// The measurement must be finite (not silent); otherwise the result is not
+/// finite and [`Engine::normalize`] refuses it.
+pub fn plan_gain(measured: &Measurement, params: &LoudnormParams) -> GainPlan {
+    let wanted = params.i - measured.input_i;
+    let cap = params.tp - measured.input_tp - PEAK_MARGIN_DB;
+    let limited_by_peak = wanted > cap;
+    let gain_db = if limited_by_peak { cap } else { wanted };
+    GainPlan {
+        gain_db,
+        limited_by_peak,
+        expected_i: measured.input_i + gain_db,
+        expected_tp: measured.input_tp + gain_db,
+    }
+}
+
+/// One normalize (second) pass. P3 decides the codec and container
+/// arguments; the engine passes them through unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormalizeJob {
+    /// Source file.
+    pub input: PathBuf,
+    /// File to write. Overwritten if it exists (`-y`).
+    pub output: PathBuf,
+    /// The measure pass result for `input`.
+    pub measured: Measurement,
+    /// The gain to apply: `plan_gain(&measured, &params)`.
+    pub gain: GainPlan,
+    /// Source duration in seconds ([`Probe::duration`]), used for progress.
+    /// `None` means no progress is reported.
+    pub duration: Option<f64>,
+    /// Encoder arguments, for example `-c:a flac`.
+    pub codec_args: Vec<OsString>,
+    /// Muxer arguments, for example `-f ipod`.
+    pub container_args: Vec<OsString>,
+}
+
+/// Versions reported by the engine binaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineInfo {
+    /// `ffmpeg -version`, for example `9.1`.
+    pub ffmpeg_version: String,
+    /// `ffprobe -version`, for example `9.1`.
+    pub ffprobe_version: String,
+    /// The `ffmpeg` that was checked.
+    pub ffmpeg: PathBuf,
+    /// The `ffprobe` that was checked.
+    pub ffprobe: PathBuf,
+}
+
+/// Why an engine call failed. P3 maps these to user messages.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    /// The engine could not be started (missing binary, permissions).
+    #[error("could not start the engine: {0}")]
+    Spawn(#[source] io::Error),
+    /// The cancellation token fired. The child has exited.
+    #[error("cancelled")]
+    Cancelled,
+    /// The engine exited unsuccessfully. `code` is `None` if it was killed
+    /// by a signal.
+    #[error("engine failed (exit code {code:?})")]
+    Failed {
+        code: Option<i32>,
+        /// The end of stderr, at most [`STDERR_TAIL_MAX`] bytes.
+        stderr_tail: String,
+    },
+    /// The engine succeeded but its output could not be understood.
+    #[error("could not parse {what}")]
+    Parse {
+        what: &'static str,
+        /// The end of stderr, at most [`STDERR_TAIL_MAX`] bytes.
+        stderr_tail: String,
+    },
+    /// `loudnorm` measured the input as silent (`-inf` LUFS); it cannot be
+    /// normalized.
+    #[error("the input is silent")]
+    Silent,
+    /// The input is shorter than one 400 ms EBU R128 gating block, so it has
+    /// no integrated loudness.
+    #[error("the input is too short to measure (under 0.4 s)")]
+    TooShort,
+    /// The engine is not the pinned version.
+    #[error("engine version {found} found, {expected} expected")]
+    VersionMismatch {
+        expected: &'static str,
+        found: String,
+    },
+}
+
+/// The audio engine. Object-safe, so the queue can hold an
+/// `Arc<dyn Engine>` and tests can substitute a fake.
+#[async_trait]
+pub trait Engine: Send + Sync {
+    /// Reads the format of `input` (first audio stream).
+    async fn probe(&self, input: &Path) -> Result<Probe, EngineError>;
+
+    /// First pass: measures `input` with `loudnorm`. Returns
+    /// [`EngineError::TooShort`] for inputs under 0.4 s and
+    /// [`EngineError::Silent`] if the input is silent.
+    async fn measure(
+        &self,
+        input: &Path,
+        p: &LoudnormParams,
+        cancel: &CancellationToken,
+    ) -> Result<Measurement, EngineError>;
+
+    /// Second pass: applies [`NormalizeJob::gain`] and writes the output.
+    /// Returns the measurement with `output_i` / `output_tp` set to the
+    /// plan's computed values (not re-measured) and `normalization_type`
+    /// `Linear`. Sends progress 0–100, monotonic, at most about 10 times a
+    /// second, and 100 after a successful exit; nothing if
+    /// [`NormalizeJob::duration`] is unknown. Progress is best-effort and
+    /// never blocks: values that do not fit in the channel are dropped.
+    async fn normalize(
+        &self,
+        job: &NormalizeJob,
+        progress: &mpsc::Sender<f32>,
+        cancel: &CancellationToken,
+    ) -> Result<Measurement, EngineError>;
+
+    /// Launch check: both binaries run and are [`PINNED_FFMPEG_VERSION`].
+    async fn self_check(&self) -> Result<EngineInfo, EngineError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STREAMING: LoudnormParams = LoudnormParams {
+        i: -14.0,
+        tp: -1.0,
+        lra: 11.0,
+    };
+
+    fn m(i: f64, tp: f64, lra: f64) -> Measurement {
+        Measurement {
+            input_i: i,
+            input_tp: tp,
+            input_lra: lra,
+            input_thresh: i - 10.0,
+            target_offset: 0.0,
+            output_i: None,
+            output_tp: None,
+            normalization_type: None,
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn reaches_the_target_when_the_peak_allows() {
+        let g = plan_gain(&m(-20.64, -10.35, 4.0), &STREAMING);
+        assert!(close(g.gain_db, 6.64));
+        assert!(!g.limited_by_peak);
+        assert!(close(g.expected_i, -14.0));
+        assert!(close(g.expected_tp, -3.71));
+    }
+
+    #[test]
+    fn caps_the_gain_at_the_peak_ceiling_minus_margin() {
+        // Wanted +12.72 dB, but the peak allows only −1 − (−10.32) − 0.1.
+        let g = plan_gain(
+            &m(-20.72, -10.32, 0.1),
+            &LoudnormParams {
+                i: -8.0,
+                ..STREAMING
+            },
+        );
+        assert!(g.limited_by_peak);
+        assert!(close(g.gain_db, 9.22));
+        assert!(close(g.expected_tp, -1.1));
+        assert!(close(g.expected_i, -11.5));
+        assert!(g.expected_i < -8.0, "quieter than the target");
+    }
+
+    #[test]
+    fn cap_boundary() {
+        // Exactly at the cap: not limited.
+        let g = plan_gain(&m(-20.0, -7.1, 5.0), &STREAMING);
+        assert!(close(g.gain_db, 6.0));
+        assert!(close(g.expected_tp, -1.1));
+        assert!(!g.limited_by_peak);
+        // A hair over: limited.
+        let g = plan_gain(&m(-20.0, -7.09, 5.0), &STREAMING);
+        assert!(g.limited_by_peak);
+        assert!(close(g.gain_db, 5.99));
+    }
+
+    #[test]
+    fn turns_loud_sources_down() {
+        let g = plan_gain(&m(-6.0, 0.5, 6.0), &STREAMING);
+        assert!(close(g.gain_db, -8.0));
+        assert!(!g.limited_by_peak);
+        assert!(close(g.expected_tp, -7.5));
+        // Even a source already over the ceiling at the target loudness is
+        // turned down far enough.
+        let g = plan_gain(&m(-14.0, 2.0, 6.0), &STREAMING);
+        assert!(g.limited_by_peak);
+        assert!(close(g.gain_db, -3.1));
+        assert!(close(g.expected_tp, -1.1));
+    }
+
+    #[test]
+    fn loudness_range_is_ignored() {
+        // LRA 0 (a steady tone) is where loudnorm's own pass 2 goes dynamic;
+        // a linear gain does not care.
+        let a = plan_gain(&m(-23.0, -23.0, 0.0), &STREAMING);
+        let b = plan_gain(
+            &m(-23.0, -23.0, 20.0),
+            &LoudnormParams {
+                lra: 1.0,
+                ..STREAMING
+            },
+        );
+        assert_eq!(a, b);
+        assert!(close(a.gain_db, 9.0));
+    }
+
+    #[test]
+    fn already_at_target_is_zero_gain() {
+        let g = plan_gain(&m(-14.0, -5.0, 3.0), &STREAMING);
+        assert!(close(g.gain_db, 0.0));
+        assert!(!g.limited_by_peak);
+    }
+
+    #[test]
+    fn silence_gives_a_non_finite_plan() {
+        let g = plan_gain(&m(f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0), &STREAMING);
+        assert!(!g.gain_db.is_finite());
+    }
+}

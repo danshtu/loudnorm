@@ -5,9 +5,17 @@
 //!   verify their SHA-256, install them to `engine/bin/<triple>/`.
 //! - `verify-engine [--target <triple>] [--dir <dir> [--skip-hash]]`: check an
 //!   installed (or freshly built) engine against the lock and run a smoke test.
-//! - `gen-fixtures`: not implemented yet (Phase 2).
+//! - `gen-fixtures`: generate test audio with the pinned ffmpeg into
+//!   `fixtures/generated/` (EBU Tech 3341 tones, pink noise in every
+//!   format, silence, a 0-byte and a truncated file). The generator is
+//!   shared with the engine tests.
 
 mod deps;
+/// Shared with the engine tests, which generate the same files into temp
+/// dirs; one implementation for both.
+#[path = "../../crates/loudnorm-core/tests/common/fixtures.rs"]
+#[allow(dead_code, reason = "the tests use helpers that gen-fixtures does not")]
+mod fixtures;
 mod lock;
 mod verify;
 
@@ -32,10 +40,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("fetch-engine") => Opts::parse(&args[1..], false).and_then(|o| fetch_engine(&o)),
         Some("verify-engine") => Opts::parse(&args[1..], true).and_then(|o| verify::run(&o)),
-        Some("gen-fixtures") => {
-            eprintln!("xtask gen-fixtures: not implemented yet");
-            return ExitCode::from(2);
-        }
+        Some("gen-fixtures") if args.len() == 1 => gen_fixtures(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(1);
@@ -98,6 +103,9 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
+/// `gh release download` attempts before `fetch-engine` gives up.
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+
 fn fetch_engine(opts: &Opts) -> Result<(), String> {
     let lock = lock::load()?;
     let target = lock.target(&opts.target)?;
@@ -139,22 +147,46 @@ fn fetch_engine(opts: &Opts) -> Result<(), String> {
     }
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
 
-    let mut gh = Command::new("gh");
-    gh.current_dir(lock::repo_root())
-        .args(["release", "download", &lock.ffmpeg.release_tag, "--dir"])
-        .arg(&staging);
-    for b in &bins {
-        gh.args(["--pattern", b.asset]);
-    }
     println!(
         "downloading {} assets for {} with gh",
         lock.ffmpeg.release_tag, opts.target
     );
-    let status = gh
-        .status()
-        .map_err(|e| format!("running gh (is the GitHub CLI installed?): {e}"))?;
-    if !status.success() {
-        return Err(format!("gh release download failed ({status})"));
+    // Transient GitHub failures happen (seen locally and expected in CI,
+    // which fetches on every job): retry with backoff.
+    let mut attempt = 1;
+    loop {
+        let mut gh = Command::new("gh");
+        gh.current_dir(lock::repo_root())
+            .args([
+                "release",
+                "download",
+                &lock.ffmpeg.release_tag,
+                "--clobber",
+                "--dir",
+            ])
+            .arg(&staging);
+        for b in &bins {
+            gh.args(["--pattern", b.asset]);
+        }
+        let status = gh
+            .status()
+            .map_err(|e| format!("running gh (is the GitHub CLI installed?): {e}"))?;
+        if status.success() {
+            break;
+        }
+        if attempt == DOWNLOAD_ATTEMPTS {
+            return Err(format!(
+                "gh release download failed {DOWNLOAD_ATTEMPTS} times (last: {status})"
+            ));
+        }
+        let wait = std::time::Duration::from_secs(5 << (attempt - 1));
+        eprintln!(
+            "gh release download failed ({status}); retry {attempt}/{} in {}s",
+            DOWNLOAD_ATTEMPTS - 1,
+            wait.as_secs()
+        );
+        std::thread::sleep(wait);
+        attempt += 1;
     }
 
     for b in &bins {
@@ -191,5 +223,28 @@ fn make_executable(p: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn make_executable(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// `cargo xtask gen-fixtures`: uses `LOUDNORM_FFMPEG` if set, otherwise the
+/// fetched engine for the host.
+fn gen_fixtures() -> Result<(), String> {
+    let ffmpeg = match std::env::var_os("LOUDNORM_FFMPEG") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let triple = lock::host_triple()?;
+            lock::install_dir(triple).join(format!("ffmpeg{}", lock::exe_suffix(triple)))
+        }
+    };
+    if !ffmpeg.is_file() {
+        return Err(format!(
+            "{} not found; run `cargo xtask fetch-engine` first",
+            ffmpeg.display()
+        ));
+    }
+    let dir = lock::repo_root().join("fixtures/generated");
+    for p in fixtures::generate_all(&ffmpeg, &dir)? {
+        println!("  wrote {}", p.display());
+    }
     Ok(())
 }
