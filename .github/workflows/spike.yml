@@ -7,7 +7,8 @@ name: GPUI spike
 # GitHub only dispatches workflows that are on the default branch (master) or
 # have run before, so a run from a branch is started by pushing a tag:
 #   git tag spike-run-N && git push origin spike-run-N
-# Each tag push is one deliberate run. Once it has run, `workflow_dispatch`
+# Each tag push is one deliberate run. A tag ending in "-linux" skips the
+# macOS and Windows jobs. Once it has run, `workflow_dispatch`
 # works from the Actions tab too.
 on:
   workflow_dispatch:
@@ -119,24 +120,53 @@ jobs:
           kill "$pid"
           echo "idle_cpu_ticks_30s=$((t1 - t0)) clk_tck=$(getconf CLK_TCK) rss_kb=$rss" | tee "$OUT/linux-idle.txt"
           kill "$xvfb" || true
-      - name: Wayland launch on weston --backend=headless (best effort)
-        continue-on-error: true
+      - name: Wayland launch on weston, software rendering (no GPU)
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)
           chmod 700 "$XDG_RUNTIME_DIR"
-          # GPUI panics on a compositor without wl_seat; headless needs --fake-seat.
-          weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
-            --socket=wayland-1 --debug --idle-time=0 > "$OUT/weston.log" 2>&1 &
+
+          # 1. Plain `weston --backend=headless` has no wl_seat, and GPUI panics
+          #    without one. Record that (expected to fail).
+          weston --backend=headless --renderer=pixman --socket=wayland-0 --idle-time=0 > "$OUT/weston-noseat.log" 2>&1 &
+          w0=$!
+          sleep 3
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-0 timeout 15 loudnorm-gpui-spike --exit-after 5 > "$OUT/linux-wayland-noseat.log" 2>&1 || echo "exit=$?" >> "$OUT/linux-wayland-noseat.log"
+          kill "$w0" || true
+          cat "$OUT/linux-wayland-noseat.log"
+
+          # 2. A compositor with a seat. weston >= 14: headless --fake-seat.
+          #    weston 13 (Ubuntu 24.04) lacks it, so weston runs on its X11
+          #    backend inside Xvfb: still no GPU and no display, but with a seat.
+          if weston --help 2>&1 | grep -q -- --fake-seat; then
+            mode=headless-fake-seat
+            weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
+              --socket=wayland-1 --idle-time=0 --debug > "$OUT/weston.log" 2>&1 &
+          else
+            mode=x11-nested-in-xvfb
+            Xvfb :98 -screen 0 1280x800x24 -nolisten tcp > "$OUT/xvfb98.log" 2>&1 &
+            sleep 2
+            DISPLAY=:98 weston --backend=x11 --renderer=pixman --width=1280 --height=800 \
+              --socket=wayland-1 --idle-time=0 > "$OUT/weston.log" 2>&1 &
+          fi
+          echo "weston_mode=$mode $(weston --version)" | tee "$OUT/linux-wayland.log"
           sleep 3
           env -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
-            loudnorm-gpui-spike --demo --exit-after 30 > "$OUT/linux-wayland.log" 2>&1 &
+            loudnorm-gpui-spike --demo --exit-after 30 >> "$OUT/linux-wayland.log" 2>&1 &
           pid=$!
           sleep 15
-          (cd "$OUT" && WAYLAND_DISPLAY=wayland-1 weston-screenshooter) || echo "screenshooter failed"
-          ls "$OUT"/wayland-screenshot-*.png && mv "$OUT"/wayland-screenshot-*.png "$OUT/screenshot-linux-wayland.png"
+          if [ "$mode" = x11-nested-in-xvfb ]; then
+            DISPLAY=:98 import -window root "$OUT/screenshot-linux-wayland.png"
+          else
+            (cd "$OUT" && WAYLAND_DISPLAY=wayland-1 weston-screenshooter)
+            mv "$OUT"/wayland-screenshot-*.png "$OUT/screenshot-linux-wayland.png"
+          fi
           rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/linux-wayland.log"
+          pkill -x weston || true
+          pkill -f '^Xvfb :98' || true
           cat "$OUT/linux-wayland.log"
+          test "$rc" = 0
           grep -q '^FIRST_FRAME_MS=' "$OUT/linux-wayland.log"
+          grep -q '^ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg' "$OUT/linux-wayland.log"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -148,6 +178,8 @@ jobs:
             spikes/gpui-shell/target/spike-out/
 
   macos:
+    # A tag ending in "-linux" runs the Linux job only (macOS bills at 10x).
+    if: ${{ !endsWith(github.ref_name, '-linux') }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -221,6 +253,7 @@ jobs:
             spikes/gpui-shell/target/spike-out/
 
   windows:
+    if: ${{ !endsWith(github.ref_name, '-linux') }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
