@@ -94,7 +94,9 @@ jobs:
   # mingw-w64 cross-build on Linux (Linux minutes are 1x, Windows 2x).
   windows-build:
     if: github.event_name == 'push' || inputs.targets == 'all' || contains(inputs.targets, 'windows')
-    runs-on: ubuntu-latest
+    # Pinned (not ubuntu-latest): the distro's mingw-w64 runtime and GCC are
+    # linked into the .exe, and engine/LICENSES/README.md names their versions.
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5

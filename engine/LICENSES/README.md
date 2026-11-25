@@ -26,10 +26,10 @@ version 2.1 or later**. They are configured without `--enable-gpl`,
 
 | Target | Component | Version | Licence | Text in this folder |
 |---|---|---|---|---|
-| `x86_64-unknown-linux-gnu` | musl libc (fully static build) | 1.2.6 (Alpine 3.24) | MIT | `musl-COPYRIGHT.txt` |
-| `x86_64-unknown-linux-gnu` | libgcc / libgcc_eh (GCC 15.2.0) | 15.2.0 | GPL-3.0-or-later WITH GCC-exception-3.1 | `GCC-RUNTIME-LIBRARY-EXCEPTION.txt`, `GPL-3.0.txt` |
-| `x86_64-pc-windows-msvc` | MinGW-w64 runtime (CRT startup code and import libraries) | 11.0.1 (Ubuntu 24.04 `mingw-w64`) | ZPL-2.1, public domain and others, listed in the notice | `mingw-w64-runtime.txt` |
-| `x86_64-pc-windows-msvc` | libgcc (GCC 13 mingw-w64, `win32` thread model) | 13.2.0 | GPL-3.0-or-later WITH GCC-exception-3.1 | `GCC-RUNTIME-LIBRARY-EXCEPTION.txt`, `GPL-3.0.txt` |
+| `x86_64-unknown-linux-gnu` | musl libc (fully static build) | 1.2.6 (Alpine 3.24 `musl` 1.2.6-r3) | MIT | `musl-COPYRIGHT.txt` |
+| `x86_64-unknown-linux-gnu` | libgcc / libgcc_eh (GCC 15.2.0) | 15.2.0 (Alpine `libgcc` 15.2.0-r5) | GPL-3.0-or-later WITH GCC-exception-3.1 | `GCC-RUNTIME-LIBRARY-EXCEPTION.txt`, `GPL-3.0.txt` |
+| `x86_64-pc-windows-msvc` | MinGW-w64 runtime (CRT startup code and import libraries) | 13.0.0 (Ubuntu 26.04 `mingw-w64-x86-64-dev` 13.0.0-2ubuntu1) | ZPL-2.1, public domain and others, listed in the notice | `mingw-w64-runtime.txt` |
+| `x86_64-pc-windows-msvc` | libgcc (GCC 13 mingw-w64, `win32` thread model) | 13.2.0 (`gcc-mingw-w64-x86-64-win32` 13.2.0-6ubuntu1+26.1) | GPL-3.0-or-later WITH GCC-exception-3.1 | `GCC-RUNTIME-LIBRARY-EXCEPTION.txt`, `GPL-3.0.txt` |
 | `*-apple-darwin` | none statically linked. The binaries link only `/usr/lib/libSystem.B.dylib` and the system CoreFoundation, CoreVideo and CoreMedia frameworks | | | |
 
 The Windows binaries use FFmpeg's native Win32 threads (`HAVE_W32THREADS`).
@@ -40,6 +40,9 @@ They link against the system `msvcrt.dll`, so no C runtime is bundled.
 Under the GCC Runtime Library Exception, binaries that include libgcc can be
 distributed under any terms. Its text and the GPL it refers to are included
 here for completeness.
+
+The package versions above are those of release `engine-ffmpeg-9.1-r2`; each
+release records its own in `buildinfo-<triple>.txt`.
 
 Exact versions, download URLs and SHA-256 hashes of every source tarball are in
 [`engine/engine.lock.toml`](../engine.lock.toml). Where to get the exact
