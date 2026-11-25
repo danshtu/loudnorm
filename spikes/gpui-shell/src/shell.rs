@@ -46,7 +46,8 @@ pub struct ShellView {
     focus: FocusHandle,
     screen: Screen,
     queue: Queue,
-    ticker: Option<Task<()>>,
+    /// A timer task is running (it stops itself when nothing is pending).
+    ticking: bool,
     notice: Option<String>,
     engine: Option<EngineStatus>,
     renderer: Option<String>,
@@ -113,7 +114,7 @@ impl ShellView {
             focus,
             screen: Screen::Main,
             queue: Queue::default(),
-            ticker: None,
+            ticking: false,
             notice: None,
             engine: None,
             renderer: None,
@@ -202,10 +203,11 @@ impl ShellView {
     }
 
     fn ensure_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ticker.is_some() || !self.queue.needs_tick() {
+        if self.ticking || !self.queue.needs_tick() {
             return;
         }
-        self.ticker = Some(cx.spawn_in(window, async move |this, cx| {
+        self.ticking = true;
+        cx.spawn_in(window, async move |this, cx| {
             let mut last = Instant::now();
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -219,8 +221,9 @@ impl ShellView {
                     break;
                 }
             }
-            this.update(cx, |this, _| this.ticker = None).ok();
-        }));
+            this.update(cx, |this, _| this.ticking = false).ok();
+        })
+        .detach();
     }
 
     /// Returns whether the timer should keep running. When nothing is
