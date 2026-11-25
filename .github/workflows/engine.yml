@@ -29,7 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Event in the key: a push can never cancel a dispatch (publish) run.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
@@ -48,7 +49,6 @@ jobs:
         with:
           path: target/engine-build/src
           key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
-          restore-keys: engine-src-
       - name: Build
         run: engine/build-ffmpeg.sh --target x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v7
@@ -56,10 +56,17 @@ jobs:
           name: engine-x86_64-unknown-linux-gnu
           path: target/engine-dist/*
           if-no-files-found: error
+      - name: Collect the pinned source tarballs
+        run: |
+          mkdir -p target/engine-sources
+          for f in $(engine/build-ffmpeg.sh --list-sources); do
+            cp "target/engine-build/src/$f" target/engine-sources/
+          done
+          ls -l target/engine-sources
       - uses: actions/upload-artifact@v7
         with:
           name: engine-sources
-          path: target/engine-build/src/*
+          path: target/engine-sources/*
           if-no-files-found: error
       - id: tc
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
@@ -95,7 +102,6 @@ jobs:
         with:
           path: target/engine-build/src
           key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
-          restore-keys: engine-src-
       - name: Install mingw-w64
         run: |
           sudo apt-get update -qq
@@ -142,7 +148,6 @@ jobs:
         with:
           path: target/engine-build/src
           key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
-          restore-keys: engine-src-
       - name: Install tools
         run: |
           brew install nasm pkgconf
@@ -256,7 +261,11 @@ jobs:
             done
           done
           cp engine/build-ffmpeg.sh engine/engine.lock.toml dist/
-          (cd dist && sha256sum ffmpeg-* ffprobe-* > SHA256SUMS && cat SHA256SUMS)
+          for f in $(engine/build-ffmpeg.sh --list-sources); do
+            test -f "dist/$f" || { echo "missing source dist/$f"; exit 1; }
+          done
+          # Every attached asset, binaries and sources alike.
+          (cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
           {
             echo "Minimal LGPL-2.1-or-later FFmpeg $version build for Loudnorm (internal; not an app release)."
             echo
