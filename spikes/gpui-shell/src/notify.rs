@@ -1,62 +1,84 @@
-//! Batch-complete OS notification through `notify-rust`.
+//! Batch-complete OS notification.
 //!
-//! - Linux: D-Bus `org.freedesktop.Notifications` (zbus, no libdbus).
-//! - macOS: `mac-notification-sys`. It needs a bundle id, so the app uses its
-//!   own id when it runs from a `.app` bundle.
-//! - Windows: WinRT toast. A toast needs an AppUserModelID that a Start-menu
-//!   shortcut has registered. The NSIS installer registers the bundle
-//!   identifier, so the app uses it when installed and PowerShell's id otherwise.
+//! Default path: GPUI's built-in `cx.show_system_notification`.
+//! - Linux: `org.freedesktop.Notifications` over D-Bus (GPUI uses notify-rust
+//!   internally), app name from `set_app_identity`.
+//! - macOS: `UNUserNotificationCenter`. It only works from an `.app` bundle,
+//!   and asks the user for permission the first time.
+//! - Windows: WinRT toast. GPUI registers the AppUserModelID passed to
+//!   `set_app_identity` itself, so no Start-menu shortcut is needed.
+//!
+//! Fallback: `notify-rust`, used where GPUI cannot deliver (macOS outside an
+//! app bundle), or when forced with `SPIKE_NOTIFY=notify-rust`
+//! (`SPIKE_NOTIFY=gpui` forces GPUI). Every send logs `NOTIFY via=…`. GPUI
+//! reports delivery problems only through `log`, which `main.rs` prints as
+//! `LOG …` lines.
+
+use gpui_kit::{App, SystemNotification};
 
 pub const IDENTIFIER: &str = "io.github.danshtu.loudnorm.spike";
 pub const APP_NAME: &str = "Loudnorm GPUI Spike";
 
-/// Sends the notification on a background thread, because `show()` blocks
-/// on D-Bus/WinRT and must not stall the UI thread. Logs the outcome on stdout.
-pub fn batch_finished(body: String) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Path {
+    Gpui,
+    NotifyRust,
+}
+
+fn choose() -> (Path, &'static str) {
+    match std::env::var("SPIKE_NOTIFY").as_deref() {
+        Ok("notify-rust") => return (Path::NotifyRust, "forced by SPIKE_NOTIFY"),
+        Ok("gpui") => return (Path::Gpui, "forced by SPIKE_NOTIFY"),
+        _ => {}
+    }
+    if cfg!(target_os = "macos") && !running_from_app_bundle() {
+        return (
+            Path::NotifyRust,
+            "not running from an .app bundle (UNUserNotificationCenter needs one)",
+        );
+    }
+    (Path::Gpui, "default")
+}
+
+pub fn batch_finished(body: String, cx: &App) {
+    let (path, reason) = choose();
+    match path {
+        Path::Gpui => {
+            cx.show_system_notification(SystemNotification {
+                tag: "batch-finished".into(),
+                title: "Batch finished".into(),
+                body: body.clone().into(),
+                actions: Vec::new(),
+            });
+            println!("NOTIFY via=gpui reason={reason:?} body={body:?}");
+        }
+        Path::NotifyRust => notify_rust_fallback(body, reason),
+    }
+}
+
+/// Runs on a background thread: `show()` blocks on D-Bus/WinRT.
+fn notify_rust_fallback(body: String, reason: &'static str) {
     let spawned = std::thread::Builder::new()
         .name("notify".into())
-        .spawn(move || match show(&body) {
-            Ok(()) => println!("NOTIFY sent body={body:?}"),
-            Err(e) => println!("NOTIFY failed error={e}"),
+        .spawn(move || {
+            let mut n = notify_rust::Notification::new();
+            n.summary("Batch finished").body(&body).appname(APP_NAME);
+            #[cfg(target_os = "windows")]
+            {
+                n.app_id(IDENTIFIER);
+            }
+            match n.show() {
+                Ok(_) => println!("NOTIFY via=notify-rust reason={reason:?} sent body={body:?}"),
+                Err(e) => println!("NOTIFY via=notify-rust reason={reason:?} failed error={e}"),
+            }
         });
     if let Err(e) = spawned {
-        println!("NOTIFY failed to spawn thread: {e}");
+        println!("NOTIFY via=notify-rust failed to spawn thread: {e}");
     }
 }
 
-fn show(body: &str) -> Result<(), String> {
-    let mut n = notify_rust::Notification::new();
-    n.summary("Batch finished").body(body).appname(APP_NAME);
-
-    #[cfg(target_os = "macos")]
-    {
-        if running_from_bundle() {
-            // Errors if already set; that is fine.
-            let _ = notify_rust::set_application(IDENTIFIER);
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if installed_by_nsis() {
-            n.app_id(IDENTIFIER);
-        }
-    }
-
-    n.show().map(|_| ()).map_err(|e| e.to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn running_from_bundle() -> bool {
+fn running_from_app_bundle() -> bool {
     std::env::current_exe()
         .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
-        .unwrap_or(false)
-}
-
-#[cfg(target_os = "windows")]
-fn installed_by_nsis() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("uninstall.exe").is_file()))
         .unwrap_or(false)
 }

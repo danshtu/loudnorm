@@ -306,14 +306,12 @@ pub fn is_audio_file(path: &Path) -> bool {
             .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// Every 4th file fails, and so does any file named like "broken"/"fail",
-/// so the Failed state shows up in every manual test.
-fn scripted_failure(id: u64, path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    id % 4 == 3 || name.contains("broken") || name.contains("fail")
+/// Only files whose name contains "broken" fail, so a non-Latin name never
+/// looks like a bug. Retrying a failed row succeeds.
+fn scripted_failure(_id: u64, path: &Path) -> bool {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_lowercase().contains("broken"))
+        .unwrap_or(false)
 }
 
 /// Fast start, slow middle, small stalls: looks like ffmpeg `-progress`.
@@ -352,7 +350,19 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+    /// A temp dir with the given files, removed when dropped.
+    struct TempFiles {
+        dir: PathBuf,
+        paths: Vec<PathBuf>,
+    }
+
+    impl Drop for TempFiles {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn temp_files(names: &[&str]) -> TempFiles {
         let dir = std::env::temp_dir().join(format!(
             "gpui-shell-test-{}-{}",
             std::process::id(),
@@ -367,7 +377,7 @@ mod tests {
                 p
             })
             .collect();
-        (dir, paths)
+        TempFiles { dir, paths }
     }
 
     fn run_to_end(q: &mut Queue) -> usize {
@@ -385,21 +395,31 @@ mod tests {
 
     #[test]
     fn walks_every_state_and_finishes_once() {
-        let (_dir, paths) = temp_files(&["a.wav", "tést 音楽 file (1).wav", "c.flac", "d.mp3"]);
+        let t = temp_files(&[
+            "a.wav",
+            "tést 音楽 file (1).wav",
+            "c.flac",
+            "привет мир.mp3",
+            "broken.wav",
+        ]);
+        let paths = &t.paths;
         let mut q = Queue::default();
-        assert_eq!(q.add_paths(&paths, -14.0).added, 4);
+        assert_eq!(q.add_paths(paths, -14.0).added, 5);
         q.tick(Duration::from_millis(50));
         let active = q.rows().iter().filter(|r| r.state.is_active()).count();
         assert_eq!(active, WORKERS, "never more than WORKERS active");
         assert_eq!(run_to_end(&mut q), 1, "batch_finished fires exactly once");
-        assert_eq!(q.summary(), "3 of 4 done, 1 failed");
+        // Only "broken" fails; non-Latin names succeed.
+        assert_eq!(q.summary(), "4 of 5 done, 1 failed");
+        assert!(matches!(q.rows()[4].state, RowState::Failed { .. }));
         // Paths are kept exactly as dropped.
         assert_eq!(q.rows()[1].path, paths[1]);
     }
 
     #[test]
     fn rejects_folders_and_non_audio_and_dedupes() {
-        let (dir, paths) = temp_files(&["x.wav", "notes.txt"]);
+        let t = temp_files(&["x.wav", "notes.txt"]);
+        let (dir, paths) = (&t.dir, &t.paths);
         let mut q = Queue::default();
         let r = q.add_paths(&[paths[0].clone(), paths[1].clone(), dir.clone()], -14.0);
         assert_eq!(
@@ -417,9 +437,9 @@ mod tests {
 
     #[test]
     fn cancel_retry_and_clear() {
-        let (_dir, paths) = temp_files(&["1.wav", "2.wav", "3.wav"]);
+        let t = temp_files(&["1.wav", "2.wav", "3.wav"]);
         let mut q = Queue::default();
-        q.add_paths(&paths, -14.0);
+        q.add_paths(&t.paths, -14.0);
         q.tick(Duration::from_millis(50));
         assert_eq!(q.cancel_all(), 3);
         assert_eq!(q.summary(), "0 of 3 done, 3 cancelled");

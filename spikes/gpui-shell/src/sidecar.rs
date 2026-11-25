@@ -56,7 +56,8 @@ pub fn candidates(exe: &Path) -> Vec<PathBuf> {
 }
 
 pub fn resolve_and_check() -> EngineStatus {
-    let exe = match std::env::current_exe().and_then(|p| p.canonicalize()) {
+    // dunce: same as canonicalize, but without the Windows `\\?\` prefix.
+    let exe = match std::env::current_exe().and_then(dunce::canonicalize) {
         Ok(exe) => exe,
         Err(e) => {
             return EngineStatus::Broken {
@@ -69,7 +70,7 @@ pub fn resolve_and_check() -> EngineStatus {
     let Some(path) = searched.iter().find(|p| p.is_file()).cloned() else {
         return EngineStatus::Missing { searched };
     };
-    let path = path.canonicalize().unwrap_or(path);
+    let path = dunce::canonicalize(&path).unwrap_or(path);
     let mut command = Command::new(&path);
     command.arg("-version");
     #[cfg(windows)]

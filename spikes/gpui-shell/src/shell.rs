@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use crate::queue::{Queue, RowState};
 use crate::sidecar::EngineStatus;
-use crate::{Quit, START, notify, sidecar};
+use crate::{Quit, START, notify, sidecar, startup};
 
 const TICK: Duration = Duration::from_millis(50);
 const PRESETS: [&str; 4] = [
@@ -59,6 +59,9 @@ pub struct ShellView {
     preset_index: usize,
     custom_lufs: Entity<InputState>,
     custom_value: f32,
+    /// Free text (output name suffix) to test keyboard layouts, dead keys and IME.
+    suffix: Entity<InputState>,
+    suffix_value: String,
     notify_enabled: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -75,6 +78,11 @@ impl ShellView {
                 .min(-70.0)
                 .max(-5.0)
                 .default_value("-14")
+        });
+        let suffix = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("_normalized")
+                .default_value("_normalized")
         });
 
         let subscriptions = vec![
@@ -104,6 +112,24 @@ impl ShellView {
                     cx.notify();
                 }
             }),
+            cx.subscribe_in(&suffix, window, |this, state, event, _, cx| {
+                if let InputEvent::Change = event {
+                    this.suffix_value = state.read(cx).value().to_string();
+                    // Code points show whether a dead key / compose / IME
+                    // produced one precomposed character or a combining pair.
+                    let points: Vec<String> = this
+                        .suffix_value
+                        .chars()
+                        .map(|c| format!("U+{:04X}", c as u32))
+                        .collect();
+                    println!(
+                        "SETTING suffix={:?} codepoints=[{}]",
+                        this.suffix_value,
+                        points.join(" ")
+                    );
+                    cx.notify();
+                }
+            }),
         ];
 
         let focus = cx.focus_handle();
@@ -125,6 +151,8 @@ impl ShellView {
             preset_index: 0,
             custom_lufs,
             custom_value: -14.0,
+            suffix,
+            suffix_value: "_normalized".to_string(),
             notify_enabled: true,
             _subscriptions: subscriptions,
         };
@@ -241,7 +269,7 @@ impl ShellView {
                 self.notify_enabled
             );
             if self.notify_enabled && !focused {
-                notify::batch_finished(summary);
+                notify::batch_finished(summary, cx);
             }
         }
         if result.changed {
@@ -697,6 +725,23 @@ impl ShellView {
                 h_flex()
                     .gap_4()
                     .justify_between()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(div().font_weight(FontWeight::MEDIUM).child("Name suffix"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("Saved as: song{}.wav", self.suffix_value)),
+                            ),
+                    )
+                    .child(div().w(px(240.)).child(Input::new(&self.suffix))),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .justify_between()
                     .child(row(
                         "Notify when batch completes",
                         "Only when the window is not focused.",
@@ -758,6 +803,7 @@ impl Render for ShellView {
             let exit = self.exit_after_first_frame;
             let this = cx.weak_entity();
             window.on_next_frame(move |window, cx| {
+                startup::FIRST_FRAME_DONE.store(true, Ordering::SeqCst);
                 let ms = START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0);
                 println!("FIRST_FRAME_MS={ms}");
                 let specs = window.gpu_specs();
