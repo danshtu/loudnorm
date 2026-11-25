@@ -10,6 +10,10 @@
 # the Notify call. The script checks them, then saves screenshots and logs to
 # $OUT (default target/spike-out/local).
 #
+# Side effects stay in a temp dir: the test files, and XDG_CONFIG/CACHE/DATA
+# homes for Thunar, dunst and the app (so ~/.config/Thunar, dconf, recent
+# files and caches are never written). Everything is removed on exit.
+#
 # Needs: xorg-server-xvfb xdotool imagemagick thunar dunst mesa vulkan-swrast
 #        noto-fonts-cjk (Arch package names).
 set -euo pipefail
@@ -22,12 +26,17 @@ mkdir -p "$OUT"
 rm -f "$OUT"/*.png "$OUT"/*.log
 
 if [[ -z "${INNER:-}" ]]; then
+  work=$(mktemp -d)
   Xvfb "$DISP" -screen 0 1600x900x24 -nolisten tcp > "$OUT/xvfb.log" 2>&1 &
   xvfb=$!
-  trap 'kill $xvfb 2>/dev/null || true' EXIT
+  trap 'kill $xvfb 2>/dev/null || true; rm -rf "$work"' EXIT
   sleep 1
-  INNER=1 DISPLAY="$DISP" dbus-run-session -- "$0" "$@"
-  exit $?
+  mkdir -p "$work/config" "$work/cache" "$work/data"
+  rc=0
+  INNER=1 WORK="$work" DISPLAY="$DISP" XDG_CONFIG_HOME="$work/config" \
+    XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data" \
+    dbus-run-session -- "$0" "$@" || rc=$?
+  exit $rc
 fi
 
 # ---- inside Xvfb + private session bus ------------------------------------
@@ -37,9 +46,10 @@ trap cleanup EXIT
 
 shot() { import -window root "$OUT/$1.png"; echo "screenshot $1.png"; }
 
-dir=$(mktemp -d /tmp/loudnorm-drop.XXXXXX)
+dir=$WORK/loudnorm-drop
+mkdir -p "$dir"
 names=("tést 音楽 file (1).wav" "Ünïcödé — 日本語 mix.flac" "привет мир.ogg"
-       "space & quote's [x].mp3" "broken recording.wav" "notes.txt")
+       "space & quote's [x].mp3" "broken.wav" "notes.txt")
 for n in "${names[@]}"; do printf 'x' > "$dir/$n"; done
 mkdir "$dir/a folder"
 echo "test dir: $dir"
@@ -105,6 +115,7 @@ for n in "${names[@]}" "a folder"; do
 done
 check "5 added, 2 rejected (folder, txt)" inlogF 'DROP added=5 duplicates=0 rejected=2'
 check "batch finished unfocused" inlog 'BATCH finished .*window_active=false'
-check "notify-rust sent" inlog '^NOTIFY sent'
+check "only broken.wav failed" inlogF 'summary="4 of 5 done, 1 failed"'
+check "notification via GPUI" inlog '^NOTIFY via=gpui'
 check "Notify on D-Bus" grep -q 'member=Notify' "$OUT/dbus.log"
 exit $fail
