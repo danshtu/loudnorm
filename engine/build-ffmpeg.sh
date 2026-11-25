@@ -96,6 +96,9 @@ case "$TARGET" in
             rel_work="$(realpath -m --relative-to="$REPO_DIR" "$WORK_DIR")"
             [[ "$rel_out" != ..* && "$rel_work" != ..* ]] \
                 || die "--out and --work must be inside the repo for the container build"
+            # Create them as the host user, so the container (root) does not
+            # leave root-owned parents such as target/ behind.
+            mkdir -p "$OUT_DIR" "$WORK_DIR"
             exec docker run --rm \
                 -v "$REPO_DIR:/repo" -w /repo \
                 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
