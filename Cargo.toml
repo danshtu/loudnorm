@@ -7,9 +7,11 @@ exclude = ["spikes"]
 edition = "2024"
 publish = false
 version = "0.1.0"
+# Placeholder; the owner picks the real licence later.
+license = "LicenseRef-Loudnorm-Proprietary"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
 
 [workspace.lints.clippy]
-all = "warn"
+all = { level = "warn", priority = -1 }

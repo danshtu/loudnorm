@@ -22,11 +22,22 @@ allow = [
     "CC0-1.0",
 ]
 
-[licenses.private]
-ignore = true
+# Only our own workspace crates get the placeholder licence. Add each new
+# workspace crate here. Private (`publish = false`) third-party crates are NOT
+# exempt from the licence check.
+exceptions = [
+    { crate = "loudnorm-core", allow = ["LicenseRef-Loudnorm-Proprietary"] },
+    { crate = "xtask", allow = ["LicenseRef-Loudnorm-Proprietary"] },
+]
 
 [advisories]
 version = 2
 
 [bans]
 multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Empty on purpose: a git dependency must be added here explicitly (lead review).
+allow-git = []
