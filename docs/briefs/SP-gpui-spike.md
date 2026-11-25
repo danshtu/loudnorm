@@ -59,6 +59,10 @@ Check crates.io for the current crate names and versions, then **pin one exact, 
   - the system packages needed to build on Arch and on Ubuntu
   - known gaps
 
+## Linux display policy (D-21)
+
+**Wayland first, X11 as fallback.** Build with both GPUI backends, and evaluate Wayland as the primary Linux result: headless `weston` launch and screenshot, and portal-based reveal and file picker. X11 runs (Xvfb plus the real Thunar → app drag with `xdotool`) are the fallback check. On Wayland, the real drag of non-Latin names is an owner step in CHECKLIST.md, because Wayland forbids synthetic cross-app drags. RESULTS.md reports Wayland and X11 separately.
+
 ## Gate (run all of these yourself)
 
 ```
