@@ -3,8 +3,16 @@ name: GPUI spike
 # Build plan §1a. Manual only: macOS minutes bill at 10x, so the spike gets at
 # most 3 runs. Builds the packages on all 3 OSes, installs them, launches the
 # app headless without a GPU, and uploads packages, logs and screenshots.
+#
+# GitHub only dispatches workflows that are on the default branch (master) or
+# have run before, so a run from a branch is started by pushing a tag:
+#   git tag spike-run-N && git push origin spike-run-N
+# Each tag push is one deliberate run. Once it has run, `workflow_dispatch`
+# works from the Actions tab too.
 on:
   workflow_dispatch:
+  push:
+    tags: ["spike-run-*"]
 
 concurrency:
   group: spike-${{ github.ref }}
@@ -72,6 +80,7 @@ jobs:
       - name: X11 launch on Xvfb, software rendering (no GPU)
         run: |
           Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          xvfb=$!
           sleep 2
           export DISPLAY=:99
           # Installed .deb: proves the sidecar resolves in the installed layout.
@@ -79,8 +88,9 @@ jobs:
           pid=$!
           sleep 15
           import -window root "$OUT/screenshot-linux-x11.png"
-          wait "$pid"; echo "exit=$?" >> "$OUT/linux-x11.log"
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/linux-x11.log"
           cat "$OUT/linux-x11.log"
+          test "$rc" = 0
           grep -q '^FIRST_FRAME_MS=' "$OUT/linux-x11.log"
           grep -q '^ENGINE ok path=/usr/lib/loudnorm-gpui-spike/ffmpeg' "$OUT/linux-x11.log"
 
@@ -105,7 +115,7 @@ jobs:
           rss=$(awk '/VmRSS/ {print $2}' /proc/$pid/status)
           kill "$pid"
           echo "idle_cpu_ticks_30s=$((t1 - t0)) clk_tck=$(getconf CLK_TCK) rss_kb=$rss" | tee "$OUT/linux-idle.txt"
-          kill %1 || true
+          kill "$xvfb" || true
       - name: Wayland launch on weston --backend=headless (best effort)
         continue-on-error: true
         run: |
@@ -120,7 +130,7 @@ jobs:
           sleep 15
           (cd "$OUT" && WAYLAND_DISPLAY=wayland-1 weston-screenshooter) || echo "screenshooter failed"
           ls "$OUT"/wayland-screenshot-*.png && mv "$OUT"/wayland-screenshot-*.png "$OUT/screenshot-linux-wayland.png"
-          wait "$pid"; echo "exit=$?" >> "$OUT/linux-wayland.log"
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/linux-wayland.log"
           cat "$OUT/linux-wayland.log"
           grep -q '^FIRST_FRAME_MS=' "$OUT/linux-wayland.log"
       - uses: actions/upload-artifact@v5
@@ -187,8 +197,9 @@ jobs:
           pid=$!
           sleep 15
           screencapture -x "$OUT/screenshot-macos.png" || echo "screencapture failed"
-          wait "$pid"; echo "exit=$?" >> "$OUT/macos.log"
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/macos.log"
           cat "$OUT/macos.log"
+          test "$rc" = 0
           for i in 1 2 3; do
             s=$(python3 -c 'import time; print(time.time_ns())')
             "$bin" --exit-after-first-frame | grep '^FIRST_FRAME_MS='
@@ -232,40 +243,43 @@ jobs:
       - name: Install silently and inspect
         shell: pwsh
         run: |
+          $out = Join-Path (Get-Location) $env:OUT
           $installer = (Get-ChildItem target/packages/*-setup.exe, target/packages/*.exe | Select-Object -First 1).FullName
           Start-Process -Wait -FilePath $installer -ArgumentList '/S'
           $dir = Join-Path $env:LOCALAPPDATA 'Loudnorm GPUI Spike'
-          "## sizes (bytes)" | Tee-Object -FilePath "$env:OUT/windows-packages.txt"
-          Get-Item target/release/loudnorm-gpui-spike.exe, target/release/ffmpeg.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
-          "## install dir $dir" | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
-          Get-ChildItem $dir | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          "## sizes (bytes)" | Tee-Object -FilePath "$out/windows-packages.txt"
+          Get-Item target/release/loudnorm-gpui-spike.exe, target/release/ffmpeg.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          "## install dir $dir" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          Get-ChildItem $dir | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           if (-not (Test-Path (Join-Path $dir 'ffmpeg.exe'))) { throw 'ffmpeg.exe missing from install dir' }
-          "## display adapters" | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
-          Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) | $($_.DriverVersion)" } | Tee-Object -Append -FilePath "$env:OUT/windows-packages.txt"
+          "## display adapters" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) | $($_.DriverVersion)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
       - name: Launch the installed app (WARP / basic display adapter)
         shell: pwsh
         run: |
+          $out = Join-Path (Get-Location) $env:OUT
           $exe = Join-Path $env:LOCALAPPDATA 'Loudnorm GPUI Spike\loudnorm-gpui-spike.exe'
           $p = Start-Process -FilePath $exe -ArgumentList '--demo','--exit-after','30' -PassThru `
-            -RedirectStandardOutput "$env:OUT/windows.log" -RedirectStandardError "$env:OUT/windows.err.log"
+            -RedirectStandardOutput "$out/windows.log" -RedirectStandardError "$out/windows.err.log"
           Start-Sleep -Seconds 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           $g = [System.Drawing.Graphics]::FromImage($bmp)
           $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$env:OUT/screenshot-windows.png")
+          $bmp.Save("$out/screenshot-windows.png")
           $p.WaitForExit()
-          "exit=$($p.ExitCode)" | Add-Content "$env:OUT/windows.log"
-          Get-Content "$env:OUT/windows.log", "$env:OUT/windows.err.log"
+          "exit=$($p.ExitCode)" | Add-Content "$out/windows.log"
+          if ($p.ExitCode -ne 0) { Write-Warning "app exit code $($p.ExitCode)" }
+          Get-Content "$out/windows.log", "$out/windows.err.log"
           1..3 | ForEach-Object {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $q = Start-Process -FilePath $exe -ArgumentList '--exit-after-first-frame' -PassThru -Wait `
-              -RedirectStandardOutput "$env:OUT/cold-$_.log"
-            "$(Select-String -Path "$env:OUT/cold-$_.log" -Pattern '^FIRST_FRAME_MS=' | ForEach-Object Line) wall_ms=$($sw.ElapsedMilliseconds)"
-          } | Tee-Object -FilePath "$env:OUT/windows-cold-start.txt"
-          if (-not (Select-String -Path "$env:OUT/windows.log" -Pattern '^FIRST_FRAME_MS=' -Quiet)) { throw 'no first frame' }
-          if (-not (Select-String -Path "$env:OUT/windows.log" -Pattern '^ENGINE ok' -Quiet)) { throw 'engine not found' }
+              -RedirectStandardOutput "$out/cold-$_.log"
+            "$(Select-String -Path "$out/cold-$_.log" -Pattern '^FIRST_FRAME_MS=' | ForEach-Object Line) wall_ms=$($sw.ElapsedMilliseconds)"
+          } | Tee-Object -FilePath "$out/windows-cold-start.txt"
+          if (-not (Select-String -Path "$out/windows.log" -Pattern '^FIRST_FRAME_MS=' -Quiet)) { throw 'no first frame' }
+          if (-not (Select-String -Path "$out/windows.log" -Pattern '^ENGINE ok' -Quiet)) { throw 'engine not found' }
       - uses: actions/upload-artifact@v5
         if: always()
         with:
