@@ -1,0 +1,51 @@
+# Source code for the bundled FFmpeg engine
+
+The `ffmpeg` and `ffprobe` executables shipped with Loudnorm are covered by the
+GNU Lesser General Public License, version 2.1 or later (see `LGPL-2.1.txt`).
+They also contain LAME (LGPL-2.0-or-later) and Opus, libogg and libvorbis
+(BSD-3-Clause). You are entitled to the complete corresponding source code,
+and to modify it and rebuild the executables.
+
+## What the corresponding source is
+
+1. The unmodified upstream source tarballs, pinned by SHA-256 in
+   `engine/engine.lock.toml`:
+
+   | Component | Tarball | SHA-256 |
+   |---|---|---|
+   | FFmpeg 9.1 | `ffmpeg-9.1.tar.xz` | `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` |
+   | LAME 3.100 | `lame-3.100.tar.gz` | `ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e` |
+   | libogg 1.3.6 | `libogg-1.3.6.tar.xz` | `5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061` |
+   | libvorbis 1.3.7 | `libvorbis-1.3.7.tar.xz` | `b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b` |
+   | Opus 1.6.1 | `opus-1.6.1.tar.gz` | `6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1` |
+
+2. The build script `engine/build-ffmpeg.sh`, which holds every configure flag
+   and the only two build-time adjustments (removing `-force_cpusubtype_ALL`
+   from libvorbis's `configure` on macOS, and replacing LAME's outdated
+   `config.guess`/`config.sub` with libogg's). No source file is patched.
+
+## Where to get it
+
+- **GitHub release.** Every engine build is published as a GitHub prerelease
+  tagged `engine-ffmpeg-<version>-r<n>` (the tag is `release_tag` in
+  `engine/engine.lock.toml`). Besides the binaries, that release carries the
+  five source tarballs above, `build-ffmpeg.sh`, `engine.lock.toml` and a
+  `SHA256SUMS` file.
+- **Upstream.** The tarballs are also available from their original URLs,
+  listed in `engine/engine.lock.toml`; check them against the SHA-256 values.
+- **On request.** For at least three years after we last distribute a given
+  Loudnorm version, we will provide the same corresponding source on request,
+  for no more than the cost of physically providing it. Contact: the
+  maintainers of the Loudnorm project, via its issue tracker.
+
+## Rebuilding
+
+```sh
+engine/build-ffmpeg.sh --target <triple>
+```
+
+`<triple>` is one of `x86_64-unknown-linux-gnu` (static musl build in an
+Alpine container), `x86_64-pc-windows-msvc` (mingw-w64 cross-build on
+Linux), `aarch64-apple-darwin` or `x86_64-apple-darwin` (on macOS). Replace
+the executables in the app bundle with your rebuilt ones; the app runs them as
+separate processes and does not otherwise depend on them.
