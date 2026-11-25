@@ -1,0 +1,81 @@
+# Pinned FFmpeg engine. Single source of truth for:
+#   - engine/build-ffmpeg.sh       (source versions, URLs, SHA-256)
+#   - .github/workflows/engine.yml (release tag, asset names)
+#   - cargo xtask fetch-engine / verify-engine (asset names, binary SHA-256)
+#
+# Keep this file in the simple `key = "value"` form: build-ffmpeg.sh reads it
+# with awk, not a TOML parser. One key per line, string values in double quotes.
+#
+# To publish a new build: bump `revision`, run engine.yml via workflow_dispatch
+# with publish=true, then copy the hashes from the release's SHA256SUMS asset
+# into the [targets.*] tables below. A published tag is never overwritten.
+
+schema = 1
+
+[ffmpeg]
+version = "9.1"
+revision = "1"
+release_tag = "engine-ffmpeg-9.1-r1"
+url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
+sha256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+license = "LGPL-2.1-or-later"
+
+# External libraries, linked statically into ffmpeg/ffprobe.
+[libs.lame]
+version = "3.100"
+url = "https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz"
+mirror = "https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz"
+sha256 = "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
+license = "LGPL-2.0-or-later"
+
+[libs.libogg]
+version = "1.3.6"
+url = "https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz"
+mirror = "https://ftp.osuosl.org/pub/xiph/releases/ogg/libogg-1.3.6.tar.xz"
+sha256 = "5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061"
+license = "BSD-3-Clause"
+
+[libs.libvorbis]
+version = "1.3.7"
+url = "https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz"
+mirror = "https://ftp.osuosl.org/pub/xiph/releases/vorbis/libvorbis-1.3.7.tar.xz"
+sha256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
+license = "BSD-3-Clause"
+
+[libs.opus]
+version = "1.6.1"
+url = "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
+mirror = "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz"
+sha256 = "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+license = "BSD-3-Clause"
+
+# Per-target release assets. The keys are the triples the app uses, even when
+# the binary is built with musl (Linux) or mingw-w64 (Windows).
+# Empty sha256 = not published yet; fetch-engine refuses to install it.
+[targets.x86_64-unknown-linux-gnu]
+built_as = "x86_64-linux-musl, fully static"
+ffmpeg_asset = "ffmpeg-x86_64-unknown-linux-gnu"
+ffmpeg_sha256 = ""
+ffprobe_asset = "ffprobe-x86_64-unknown-linux-gnu"
+ffprobe_sha256 = ""
+
+[targets.x86_64-pc-windows-msvc]
+built_as = "x86_64-w64-mingw32, static libgcc/winpthreads"
+ffmpeg_asset = "ffmpeg-x86_64-pc-windows-msvc.exe"
+ffmpeg_sha256 = ""
+ffprobe_asset = "ffprobe-x86_64-pc-windows-msvc.exe"
+ffprobe_sha256 = ""
+
+[targets.aarch64-apple-darwin]
+built_as = "arm64-apple-macos11.0"
+ffmpeg_asset = "ffmpeg-aarch64-apple-darwin"
+ffmpeg_sha256 = ""
+ffprobe_asset = "ffprobe-aarch64-apple-darwin"
+ffprobe_sha256 = ""
+
+[targets.x86_64-apple-darwin]
+built_as = "x86_64-apple-macos11.0 (cross-compiled on arm64)"
+ffmpeg_asset = "ffmpeg-x86_64-apple-darwin"
+ffmpeg_sha256 = ""
+ffprobe_asset = "ffprobe-x86_64-apple-darwin"
+ffprobe_sha256 = ""
