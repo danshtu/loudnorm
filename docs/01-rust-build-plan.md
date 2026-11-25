@@ -180,7 +180,7 @@ The built artifacts go to an internal GitHub release, and `engine.lock.toml` rec
 **Two-pass invocation:**
 1. **Probe:** `ffprobe -v error -print_format json -show_format -show_streams <in>`. This gives the codec, sample rate, channels, bit depth, bitrate, and duration.
 2. **Measure:** `ffmpeg -hide_banner -nostdin -i <in> -map 0:a:0 -af loudnorm=I=..:TP=..:LRA=..:print_format=json -f null -`. Parse the final JSON object from stderr. Its `input_i` value is the "before" number.
-3. **Normalize:** run `loudnorm` with `measured_I/TP/LRA/thresh`, `offset`, `linear=true`, and `print_format=json`. Add `-ar <source rate>` (loudnorm resamples to 192 kHz internally), `-progress pipe:1 -nostats`, and `-map_metadata 0`. Parse the pass-2 JSON's `output_i` as the "after" number, so no third pass is needed. Log `normalization_type`: loudnorm falls back to dynamic mode when linear gain would break the true-peak ceiling.
+3. **Normalize (D-27, D-28):** apply a plain linear gain, `-af volume=<gain>dB`, computed by `plan_gain`: `gain = target_I − input_i`, capped at `TP_ceiling − input_tp − 0.1 dB`. Also pass `-map 0:a:0`, `-map_metadata 0`, the codec and container args, `-progress pipe:1 -nostats -stats_period 0.1`, and `-y`. No resampling takes place, so the source sample rate is kept. The "after" numbers are computed as `input_i + gain` and `input_tp + gain`, which is exact for linear gain, and tests confirm them by re-measuring the output. *(Superseded: loudnorm's own second pass, which overshot the ceiling in dynamic mode after `-ar`.)*
 4. **Progress** is `out_time_us / duration`, sent at most about 10 times a second per file.
 
 **The "no lower quality" rule (§4.2)** applies when the output format is "same as input":
