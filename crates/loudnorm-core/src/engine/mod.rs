@@ -52,6 +52,35 @@ use tokio_util::sync::CancellationToken;
 
 pub use ffmpeg::FfmpegEngine;
 
+/// Which engine command a child process runs (see [`SpawnObserver`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpawnKind {
+    /// `ffprobe` reading a file's format.
+    Probe,
+    /// `ffmpeg` measure pass.
+    Measure,
+    /// `ffmpeg` normalize pass.
+    Normalize,
+    /// `-version` during [`Engine::self_check`].
+    Version,
+}
+
+/// Told about every engine child [`FfmpegEngine`] starts, so the crash
+/// journal (D-07) can record its PID. Install it with
+/// [`FfmpegEngine::with_spawn_observer`].
+///
+/// Both calls run synchronously on the task that drives the engine call, so
+/// they must be quick and must not block on that task. `ended` is called
+/// exactly once per `started`: when the child has exited, when it was killed
+/// on cancel, or when the engine call's future is dropped (then the child is
+/// being killed by `kill_on_drop` and may still exist for a moment).
+pub trait SpawnObserver: Send + Sync {
+    /// A child with this PID is running `exe`.
+    fn started(&self, pid: u32, exe: &Path, kind: SpawnKind);
+    /// The child started with this PID is done.
+    fn ended(&self, pid: u32, exe: &Path, kind: SpawnKind);
+}
+
 /// The FFmpeg release the app is pinned to. [`Engine::self_check`] refuses any
 /// other version. A test keeps this equal to `version` in
 /// `engine/engine.lock.toml`.
@@ -62,7 +91,7 @@ pub const STDERR_TAIL_MAX: usize = 64 * 1024;
 
 /// What `ffprobe` reports about an input file, from its **first audio
 /// stream** and its container.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Probe {
     /// `true` if the file has at least one audio stream. When `false`, the
     /// stream fields below are empty or zero.
@@ -85,6 +114,12 @@ pub struct Probe {
     /// Container format as ffprobe names it, for example `wav` or
     /// `mov,mp4,m4a,3gp,3g2,mj2`.
     pub format_name: String,
+    /// The container's tags (`format.tags`), as ffprobe names them, sorted
+    /// by key. MP3, FLAC, WMA and M4A keep their tags here.
+    pub format_tags: Vec<(String, String)>,
+    /// The first audio stream's tags (`streams[n].tags`). Ogg (Vorbis,
+    /// Opus) keeps its comments here.
+    pub stream_tags: Vec<(String, String)>,
 }
 
 /// Loudness targets (EBU R128): passed to `loudnorm` in the measure pass

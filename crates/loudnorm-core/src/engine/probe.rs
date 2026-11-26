@@ -1,6 +1,7 @@
 //! Parsing `ffprobe -v error -print_format json -show_format -show_streams`.
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::Probe;
 
@@ -24,6 +25,7 @@ struct Stream {
     bits_per_raw_sample: Option<Num>,
     bit_rate: Option<Num>,
     duration: Option<Num>,
+    tags: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +33,22 @@ struct Format {
     format_name: Option<String>,
     bit_rate: Option<Num>,
     duration: Option<Num>,
+    tags: Option<Map<String, Value>>,
+}
+
+/// Tag values are strings in ffprobe's JSON; anything else is kept as its
+/// JSON text.
+fn tags(map: Option<&Map<String, Value>>) -> Vec<(String, String)> {
+    map.into_iter()
+        .flatten()
+        .map(|(k, v)| {
+            let v = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            (k.clone(), v)
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -75,6 +93,7 @@ pub(crate) fn parse(json: &str) -> Option<Probe> {
         .unwrap_or_default();
     let format_bit_rate = format.and_then(|f| f.bit_rate.as_ref()).and_then(Num::u64);
     let format_duration = format.and_then(|f| f.duration.as_ref()).and_then(Num::f64);
+    let format_tags = tags(format.and_then(|f| f.tags.as_ref()));
 
     let Some(s) = out
         .streams
@@ -91,6 +110,8 @@ pub(crate) fn parse(json: &str) -> Option<Probe> {
             bit_rate: format_bit_rate,
             duration: format_duration,
             format_name,
+            format_tags,
+            stream_tags: Vec::new(),
         });
     };
 
@@ -117,6 +138,8 @@ pub(crate) fn parse(json: &str) -> Option<Probe> {
             .filter(|d| *d > 0.0)
             .or(format_duration.filter(|d| *d > 0.0)),
         format_name,
+        format_tags,
+        stream_tags: tags(s.tags.as_ref()),
     })
 }
 
@@ -166,6 +189,32 @@ mod tests {
         let p = parse(wav).unwrap();
         assert_eq!(p.bits_per_sample, Some(16));
         assert_eq!(p.duration, None);
+    }
+
+    #[test]
+    fn tags_from_format_and_first_audio_stream() {
+        let json = r#"{"streams":[
+            {"codec_type":"video","tags":{"comment":"cover"}},
+            {"codec_type":"audio","codec_name":"vorbis",
+             "tags":{"TITLE":"T","R128_TRACK_GAIN":"12"}}],
+            "format":{"format_name":"ogg","tags":{"REPLAYGAIN_TRACK_GAIN":"-3 dB","n":5}}}"#;
+        let p = parse(json).unwrap();
+        assert_eq!(
+            p.stream_tags,
+            [
+                ("R128_TRACK_GAIN".to_owned(), "12".to_owned()),
+                ("TITLE".to_owned(), "T".to_owned())
+            ]
+        );
+        assert_eq!(
+            p.format_tags,
+            [
+                ("REPLAYGAIN_TRACK_GAIN".to_owned(), "-3 dB".to_owned()),
+                ("n".to_owned(), "5".to_owned())
+            ]
+        );
+        let p = parse(r#"{"streams":[{"codec_type":"audio"}],"format":{}}"#).unwrap();
+        assert!(p.format_tags.is_empty() && p.stream_tags.is_empty());
     }
 
     #[test]

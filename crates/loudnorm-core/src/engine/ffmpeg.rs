@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -15,7 +16,7 @@ use super::loudnorm_json;
 use super::progress::Progress;
 use super::{
     Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizationType, NormalizeJob,
-    PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, probe, process,
+    PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver, probe, process,
 };
 
 /// ffprobe output larger than this is refused ([`EngineError::Parse`]).
@@ -26,10 +27,21 @@ pub const STDOUT_MAX: usize = 16 * 1024 * 1024;
 const MIN_MEASURABLE_US: i64 = 400_000;
 
 /// Runs the pinned FFmpeg binaries as child processes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FfmpegEngine {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
+    observer: Option<Arc<dyn SpawnObserver>>,
+}
+
+impl std::fmt::Debug for FfmpegEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FfmpegEngine")
+            .field("ffmpeg", &self.ffmpeg)
+            .field("ffprobe", &self.ffprobe)
+            .field("observer", &self.observer.is_some())
+            .finish()
+    }
 }
 
 impl FfmpegEngine {
@@ -39,6 +51,23 @@ impl FfmpegEngine {
         Self {
             ffmpeg: ffmpeg.into(),
             ffprobe: ffprobe.into(),
+            observer: None,
+        }
+    }
+
+    /// Reports every child this engine starts and ends to `observer` (for
+    /// the crash journal, D-07).
+    #[must_use]
+    pub fn with_spawn_observer(mut self, observer: Arc<dyn SpawnObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    fn spawned(&self, exe: &Path, kind: SpawnKind) -> Observe<'_> {
+        Observe {
+            observer: self.observer.as_deref(),
+            exe: exe.to_owned(),
+            kind,
         }
     }
 
@@ -212,6 +241,28 @@ enum Stdout {
     Progress(Option<Progress>, mpsc::Sender<f32>),
 }
 
+/// Who to tell about a child started by [`run`].
+struct Observe<'a> {
+    observer: Option<&'a dyn SpawnObserver>,
+    exe: PathBuf,
+    kind: SpawnKind,
+}
+
+/// Calls [`SpawnObserver::ended`] when dropped: on every way out of [`run`],
+/// including a dropped future.
+struct Ended<'a> {
+    observer: &'a dyn SpawnObserver,
+    pid: u32,
+    exe: &'a Path,
+    kind: SpawnKind,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.observer.ended(self.pid, self.exe, self.kind);
+    }
+}
+
 /// Runs one engine command to completion, or until `cancel` fires. Every
 /// await after the spawn is inside the cancel `select!`; on cancel the child
 /// is killed and reaped before returning.
@@ -220,6 +271,7 @@ async fn run(
     args: &[OsString],
     stdout: Stdout,
     cancel: Option<&CancellationToken>,
+    observe: Observe<'_>,
 ) -> Result<Finished, EngineError> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(EngineError::Cancelled);
@@ -230,6 +282,18 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = process::spawn(cmd).await.map_err(EngineError::Spawn)?;
+    let _ended = match (observe.observer, child.id()) {
+        (Some(observer), Some(pid)) => {
+            observer.started(pid, &observe.exe, observe.kind);
+            Some(Ended {
+                observer,
+                pid,
+                exe: &observe.exe,
+                kind: observe.kind,
+            })
+        }
+        _ => None,
+    };
 
     let stderr = child.stderr.take().expect("stderr is piped");
     let stderr_task = tokio::spawn(read_tail(stderr));
@@ -331,10 +395,20 @@ fn parse_version(name: &str, stdout: &[u8]) -> Option<String> {
     Some(v.to_owned())
 }
 
-async fn version(program: &Path, name: &'static str) -> Result<String, EngineError> {
-    let f = run(program, &[OsString::from("-version")], Stdout::All, None)
-        .await?
-        .check()?;
+async fn version(
+    program: &Path,
+    name: &'static str,
+    observe: Observe<'_>,
+) -> Result<String, EngineError> {
+    let f = run(
+        program,
+        &[OsString::from("-version")],
+        Stdout::All,
+        None,
+        observe,
+    )
+    .await?
+    .check()?;
     match f.stdout.as_deref().and_then(|out| parse_version(name, out)) {
         Some(v) => Ok(v),
         None => Err(f.parse_error("engine version")),
@@ -353,7 +427,8 @@ impl Engine for FfmpegEngine {
             "-show_streams",
         ]);
         args.push(input.into());
-        let f = run(&self.ffprobe, &args, Stdout::All, None)
+        let observe = self.spawned(&self.ffprobe, SpawnKind::Probe);
+        let f = run(&self.ffprobe, &args, Stdout::All, None, observe)
             .await?
             .check()?;
         let parsed = f
@@ -373,7 +448,8 @@ impl Engine for FfmpegEngine {
         cancel: &CancellationToken,
     ) -> Result<Measurement, EngineError> {
         let args = measure_args(input, p);
-        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel)).await?;
+        let observe = self.spawned(&self.ffmpeg, SpawnKind::Measure);
+        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
         measure_result(f)
     }
 
@@ -399,6 +475,7 @@ impl Engine for FfmpegEngine {
             &args,
             Stdout::Progress(state, progress.clone()),
             Some(cancel),
+            self.spawned(&self.ffmpeg, SpawnKind::Normalize),
         )
         .await?
         .check()?;
@@ -411,8 +488,18 @@ impl Engine for FfmpegEngine {
     }
 
     async fn self_check(&self) -> Result<EngineInfo, EngineError> {
-        let ffmpeg_version = version(&self.ffmpeg, "ffmpeg").await?;
-        let ffprobe_version = version(&self.ffprobe, "ffprobe").await?;
+        let ffmpeg_version = version(
+            &self.ffmpeg,
+            "ffmpeg",
+            self.spawned(&self.ffmpeg, SpawnKind::Version),
+        )
+        .await?;
+        let ffprobe_version = version(
+            &self.ffprobe,
+            "ffprobe",
+            self.spawned(&self.ffprobe, SpawnKind::Version),
+        )
+        .await?;
         for found in [&ffmpeg_version, &ffprobe_version] {
             if found != PINNED_FFMPEG_VERSION {
                 return Err(EngineError::VersionMismatch {

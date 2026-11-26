@@ -12,8 +12,10 @@ workspace = true
 [dependencies]
 async-trait = "0.1.92"
 directories = "6.0.0"
+fs4 = "1.1.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sysinfo = "0.40.4"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["process", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
@@ -26,4 +28,3 @@ libc = "0.2.191"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
-sysinfo = "0.40.4"
