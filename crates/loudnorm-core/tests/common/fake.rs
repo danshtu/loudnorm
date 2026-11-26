@@ -32,6 +32,8 @@ pub struct FakeEngine {
     pub gains: Mutex<Vec<f64>>,
     /// The output of every normalize call, in order.
     pub outputs: Mutex<Vec<PathBuf>>,
+    /// Normalize writes its output, then never finishes (until dropped).
+    pub hang: bool,
 }
 
 /// A plausible measurement.
@@ -91,7 +93,13 @@ impl FakeEngine {
             normalizes: AtomicUsize::new(0),
             gains: Mutex::new(Vec::new()),
             outputs: Mutex::new(Vec::new()),
+            hang: false,
         }
+    }
+
+    pub fn hanging(mut self) -> Self {
+        self.hang = true;
+        self
     }
 
     pub fn with_measure(
@@ -152,6 +160,10 @@ impl Engine for FakeEngine {
         self.outputs.lock().unwrap().push(job.output.clone());
         std::fs::write(&job.output, b"fake audio").unwrap();
         (self.normalize)(job, n)?;
+        if self.hang {
+            let _ = progress.try_send(1.0);
+            std::future::pending::<()>().await;
+        }
         let _ = progress.try_send(100.0);
         Ok(Measurement {
             output_i: Some(job.gain.expected_i),
