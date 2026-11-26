@@ -1,83 +1,115 @@
 # GPUI spike: manual checklist
 
-Run this on your **Mac**, your **Windows 11 VM**, and your **Linux desktop**. On Linux, **Wayland is the primary result (D-21)**: run every step in your normal Wayland session (GNOME or KDE), then an X11 session if you can. Wayland forbids synthetic cross-app drags, so the real file-manager drag of non-Latin names on GNOME/KDE Wayland (steps 5–6) can only be done by you. The agent covered weston and Thunar; see `RESULTS.md`. It checks what an agent cannot: real file-manager drops, Reveal, notifications, the close prompt, and the settings controls.
+Run this on your **Mac**, your **Windows 11 VM** and your **Linux desktop**. On Linux, **Wayland is the primary result (D-21)**: run every step in your normal Wayland session, then fill the X11 column as described in step 2.
 
-For each step, tick **Pass** or **Fail** in its table and save a screenshot under the name given. Put the screenshots in `spikes/gpui-shell/screenshots/<os>/`, or attach them to the PR. If a step fails, write one line about what you saw.
+The checklist covers what an agent cannot check: real file-manager drops on your desktops, Reveal, notifications, the close prompt, keyboard layouts and input methods. The agent's own results are in [`RESULTS.md`](RESULTS.md).
 
-The spike fakes the processing. No audio is read or written, so any small file works as test input.
+**How to record results**
+- Tick **Pass** or **Fail** in each table.
+- Save screenshots as `stepNN-<os>.png`, for example `step06-mac.png`, and attach them to the PR, or put them in `spikes/gpui-shell/screenshots/`.
+- Where a step asks for **log lines**, run the app from a terminal (step 3) and paste the lines it names. Log lines are more reliable than comparing names by eye.
+- If something fails, add one line saying what you saw, and paste any `LOG …`, `NOTIFY …` or `STARTUP_FAILED …` lines.
+
+The spike fakes the processing. No audio is read or written, so any small file works as test input. Only files whose name contains **`broken`** fail, by design.
 
 ---
 
 ## 0. Get the builds
 
-Download the artifacts from the green `spike.yml` run linked in the PR:
+Use run 3 of `spike.yml`: **https://github.com/danshtu/loudnorm/actions/runs/45721134408** (tag `spike-run-3`). The artifacts there expire on **2026-12-09** (14 days after the run; ask the lead for a re-run if they have expired). On the run page, scroll to "Artifacts" and download:
 
-| OS | Artifact | File |
+| OS | Artifact (zip) | File inside |
 |---|---|---|
-| macOS (Apple silicon) | `spike-macos` | `Loudnorm GPUI Spike_0.1.0_aarch64.dmg` |
-| Windows 11 x64 | `spike-windows` | `loudnorm-gpui-spike_0.1.0_x64-setup.exe` |
-| Linux x64 | `spike-linux` | `loudnorm-gpui-spike_0.1.0_amd64.deb`, `loudnorm-gpui-spike_0.1.0_x86_64.AppImage` |
-
-GitHub delivers each artifact as a `.zip`; unzip it first.
+| macOS (Apple silicon) | `spike-macos` | `packages/Loudnorm GPUI Spike_0.1.0_aarch64.dmg` |
+| Windows 11 x64 | `spike-windows` | `packages/loudnorm-gpui-spike_0.1.0_x64-setup.exe` |
+| Linux x64 | `spike-linux` | `packages/loudnorm-gpui-spike_0.1.0_amd64.deb`, `packages/loudnorm-gpui-spike_0.1.0_x86_64.AppImage` |
 
 ## 1. Make the test files
 
-Create a folder named `loudnorm test` on the Desktop with these files (contents don't matter):
+Create two folders on the Desktop.
 
+**Set A**, `loudnorm test`:
 - `tést 音楽 file (1).wav`
 - `Ünïcödé — 日本語 mix.flac`
 - `привет мир.ogg`
 - `space & quote's [x].mp3`
-- `broken recording.wav` (the spike always fails files named "broken")
+- `broken.wav`
 - `notes.txt` (should be rejected)
 - a sub-folder `a folder` (should be rejected)
+
+**Set B**, `loudnorm test B`: `second ü.wav`, `second 二.mp3` and `second three.flac` (for step 8), plus `browse one.wav` and `browse 二.ogg` (for step 10).
 
 macOS / Linux:
 
 ```sh
-d="$HOME/Desktop/loudnorm test"; mkdir -p "$d/a folder"; cd "$d"
-for f in "tést 音楽 file (1).wav" "Ünïcödé — 日本語 mix.flac" "привет мир.ogg" "space & quote's [x].mp3" "broken recording.wav" "notes.txt"; do echo x > "$f"; done
+d="$HOME/Desktop/loudnorm test"; mkdir -p "$d/a folder"
+for f in "tést 音楽 file (1).wav" "Ünïcödé — 日本語 mix.flac" "привет мир.ogg" "space & quote's [x].mp3" "broken.wav" "notes.txt"; do echo x > "$d/$f"; done
+b="$HOME/Desktop/loudnorm test B"; mkdir -p "$b"
+for f in "second ü.wav" "second 二.mp3" "second three.flac" "browse one.wav" "browse 二.ogg"; do echo x > "$b/$f"; done
 ```
 
 Windows (PowerShell):
 
 ```powershell
 $d = "$env:USERPROFILE\Desktop\loudnorm test"; New-Item -ItemType Directory -Force "$d\a folder" | Out-Null
-"tést 音楽 file (1).wav","Ünïcödé — 日本語 mix.flac","привет мир.ogg","space & quote's [x].mp3","broken recording.wav","notes.txt" | ForEach-Object { Set-Content -LiteralPath "$d\$_" -Value x }
+"tést 音楽 file (1).wav","Ünïcödé — 日本語 mix.flac","привет мир.ogg","space & quote's [x].mp3","broken.wav","notes.txt" | ForEach-Object { Set-Content -LiteralPath "$d\$_" -Value x }
+$b = "$env:USERPROFILE\Desktop\loudnorm test B"; New-Item -ItemType Directory -Force $b | Out-Null
+"second ü.wav","second 二.mp3","second three.flac","browse one.wav","browse 二.ogg" | ForEach-Object { Set-Content -LiteralPath "$b\$_" -Value x }
 ```
 
 ## 2. Install (unsigned app workaround, D-10)
 
-**macOS.** Open the `.dmg` and drag **Loudnorm GPUI Spike** to Applications. The app is not notarized. Either:
-- macOS 14: right-click the app, choose **Open**, then **Open** again.
-- macOS 15 and later: open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-- Or in Terminal: `xattr -dr com.apple.quarantine "/Applications/Loudnorm GPUI Spike.app"`
+**macOS.**
+1. Open the `.dmg` and drag **Loudnorm GPUI Spike** to Applications.
+2. In Terminal, remove the download quarantine (the app is ad-hoc signed, not notarized):
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Loudnorm GPUI Spike.app"
+   ```
+   If you skip this: on macOS 14, right-click → **Open**; on macOS 15 and later, open it once, then **System Settings → Privacy & Security → Open Anyway**.
 
-**Windows.** Run the `-setup.exe`. When SmartScreen shows "Windows protected your PC", click **More info**, then **Run anyway**. It installs for the current user, with no admin prompt, and adds a Start-menu shortcut.
+**Windows.**
+1. Run `loudnorm-gpui-spike_0.1.0_x64-setup.exe`. SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**.
+2. It installs per user (no admin) to `%LOCALAPPDATA%\Loudnorm GPUI Spike` and creates a **Start-menu shortcut**. Notifications need an app identity. The shortcut carries it, and the app also sets it itself (GPUI registers it on the first notification), so starting from the shortcut or from the terminal in step 3 both work.
+3. Turn **Do Not Disturb** (Focus) **off** for the notification step.
 
 **Linux.**
-- Ubuntu/Debian: `sudo apt install ./loudnorm-gpui-spike_0.1.0_amd64.deb`, then start **Loudnorm GPUI Spike** from the app menu, or run `loudnorm-gpui-spike`.
-- Any distro: `chmod +x loudnorm-gpui-spike_*.AppImage && ./loudnorm-gpui-spike_*.AppImage`. On Ubuntu 24.04 this needs `sudo apt install libfuse2t64`, or run it with `--appimage-extract-and-run`.
+1. Check your session type: `echo $XDG_SESSION_TYPE`. It should print `wayland`; write down what it prints.
+2. Install:
+   - Ubuntu/Debian: `sudo apt install ./loudnorm-gpui-spike_0.1.0_amd64.deb`, then run `loudnorm-gpui-spike`.
+   - Arch, Fedora or any other distro: use the AppImage. Run `chmod +x loudnorm-gpui-spike_0.1.0_x86_64.AppImage`, then `./loudnorm-gpui-spike_0.1.0_x86_64.AppImage`. This needs FUSE 2 (Arch `sudo pacman -S fuse2`, Fedora `sudo dnf install fuse`, Ubuntu 24.04 `sudo apt install libfuse2t64`). Without FUSE, add `--appimage-extract-and-run`.
+3. **X11 column on a Wayland desktop:** start the app with `env -u WAYLAND_DISPLAY loudnorm-gpui-spike` (or the AppImage path). It then uses X11 through XWayland, and its first log line says `STARTUP backend=x11`. If you also have a real X11 session (log out, choose "GNOME on Xorg" or "Plasma (X11)"), prefer that, and write down which you used.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
-| Installs and starts after the workaround | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot | `01-install.png` | `01-install.png` | `01-install.png` | `01-install.png` |
+| Installs and starts | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| `$XDG_SESSION_TYPE` / how X11 was run | — | — | | |
+| Screenshot | `step02-mac.png` | `step02-win.png` | `step02-wayland.png` | `step02-x11.png` |
 
-## 3. First look
+## 3. First look, with the log running
 
-The window opens with:
-- a title bar you can drag, and whose close button works (you test the close prompt in step 11)
-- a large "Drop audio files here" area
-- a status line reading **Target: −14 LUFS · Saving next to originals**
-- below it, **Engine: ffmpeg version 0.0-loudnorm-spike-placeholder (…)**. This proves the bundled sidecar was found inside the installed app. "Engine: missing" is a **Fail**.
-- a **Renderer: …** line. Write down what it says.
+Start the app **from a terminal** so its log is captured:
+- **macOS:** `"/Applications/Loudnorm GPUI Spike.app/Contents/MacOS/loudnorm-gpui-spike" 2>&1 | tee ~/Desktop/loudnorm-mac.log`
+- **Linux:** `loudnorm-gpui-spike 2>&1 | tee ~/loudnorm-linux.log` (or the AppImage path)
+- **Windows (PowerShell):**
+  ```powershell
+  Start-Process "$env:LOCALAPPDATA\Loudnorm GPUI Spike\loudnorm-gpui-spike.exe" -RedirectStandardOutput "$env:USERPROFILE\Desktop\loudnorm-win.log" -RedirectStandardError "$env:USERPROFILE\Desktop\loudnorm-win-err.log"
+  ```
+  The log is written as the app runs. Open it with Notepad after you close the app.
+
+The window should show:
+- A title bar you can drag, with a working close button (the close prompt is step 11).
+- A large "Drop audio files here" area.
+- The status line **Target: −14 LUFS · Saving next to originals**.
+- **Engine: ffmpeg version 0.0-loudnorm-spike-placeholder (…)**. This proves the bundled sidecar was found inside the installed app. "Engine: missing" is a **Fail**.
+- **Renderer: …**. Write it down. On a VM without GPU passthrough, Windows shows `Microsoft Basic Render Driver` and Linux shows `llvmpipe`. Both are software renderers, and this answers §1a criterion 3 for your machines.
+
+If the app does not open at all, paste the `STARTUP_FAILED …` line. It names the reason: no display server, no GPU/software renderer, or a Wayland compositor without a seat.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | All of the above shown | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Renderer line says | | | | |
-| Screenshot | `02-idle.png` | `02-idle.png` | `02-idle.png` | `02-idle.png` |
+| Renderer line (criterion 3) | | | | |
+| Screenshot | `step03-mac.png` | `step03-win.png` | `step03-wayland.png` | `step03-x11.png` |
 
 ## 4. Theme follows the system
 
@@ -87,126 +119,159 @@ With the app open, switch the system between light and dark mode:
 - GNOME: Settings → Appearance
 - KDE: Global Theme
 
-The app should follow without a restart.
+The app should follow without a restart, and the log shows `APPEARANCE Dark` or `APPEARANCE Light`.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Follows light → dark → light | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot (dark) | `03-dark.png` | `03-dark.png` | `03-dark.png` | `03-dark.png` |
+| Screenshot (dark) | `step04-mac.png` | `step04-win.png` | `step04-wayland.png` | `step04-x11.png` |
 
 ## 5. Hover while dragging
 
-From Finder, Explorer, or Files (GNOME) / Dolphin (KDE), select the six files and the folder from step 1. Drag them over the window **without releasing**:
+From Finder, Explorer, or Files (GNOME) / Dolphin (KDE), select **everything in set A** (the six files and the folder). Drag it over the window **without releasing**:
 - The whole window gets a coloured border while the drag is anywhere over it.
 - The drop area also tints when you are over it.
 - Drag back out of the window: both highlights disappear.
 
+The log shows `HOVER paths=7`.
+
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Hover highlight on, then off | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot or phone photo mid-drag | `04-hover.png` | `04-hover.png` | `04-hover.png` | `04-hover.png` |
+| Screenshot or phone photo mid-drag | `step05-mac.png` | `step05-win.png` | `step05-wayland.png` | `step05-x11.png` |
 
-## 6. Drop: real paths, non-Latin names
+## 6. Drop: exact paths, non-Latin names
 
 Release the drag from step 5 over the window. Expect:
-- **5 rows**, one per audio file. `notes.txt` and `a folder` are not added.
-- A notice: "2 skipped (folders or not audio)".
-- Each row shows the exact file name, including `tést 音楽 file (1).wav`, `Ünïcödé — 日本語 mix.flac`, `привет мир.ogg` and `space & quote's [x].mp3`, plus the full path below it. Compare these with the file manager character by character: no `%20`, no `?`, no boxes.
+- **5 rows**: `notes.txt` and `a folder` are not added, and the notice says "2 skipped (folders or not audio)".
+- The log has one `DROP path="…" exists=true is_file=…` line per item, and a line `DROP added=5 duplicates=0 rejected=2`.
+
+**Paste all `DROP` lines here.** Every path must be exactly the file's path, including `tést 音楽 file (1).wav`, `Ünïcödé — 日本語 mix.flac`, `привет мир.ogg` and `space & quote's [x].mp3`, with `exists=true`. `exists=false`, `%20` or `?` is a **Fail**.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
-| 5 rows, 2 rejected, names and paths exact | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot | `05-dropped.png` | `05-dropped.png` | `05-dropped.png` | `05-dropped.png` |
+| 5 added, 2 rejected, every DROP line exact with `exists=true` | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| DROP lines pasted | ☐ | ☐ | ☐ | ☐ |
+| Screenshot | `step06-mac.png` | `step06-win.png` | `step06-wayland.png` | `step06-x11.png` |
 
 ## 7. Row states
 
 Watch the rows for about 10 seconds. Two run at a time:
 - **Waiting:** dimmed.
 - **Measuring:** a spinner and "Measuring loudness…".
-- **Normalizing:** a progress bar and a percentage that climbs.
-- **Done:** "Done · −xx.x LUFS → −14.x LUFS" and a **Reveal** button.
-- **Failed:** `broken recording.wav` (and the 4th file) show "Failed · Can't read this file", with **Details** and **Retry**. Click **Details** to see monospace technical text that includes the file's full path. Click **Hide details** to hide it.
-- **Retry** on a failed row: it goes back to Waiting and then finishes as Done.
-- The summary line counts as you go, for example "3 of 5 done, 2 failed".
+- **Normalizing:** a progress bar and a climbing percentage.
+- **Done:** "Done · −xx.x → −14.x LUFS" and a **Reveal** button.
+- **Failed:** only `broken.wav`. It shows "Failed · Can't read this file", with **Details** and **Retry**. **Details** shows monospace technical text that includes the file's path, and **Hide details** hides it again.
+- **Retry** on the failed row: it goes back to Waiting, then finishes as Done.
+- Before Retry, the summary line reads "4 of 5 done, 1 failed"; after Retry, "5 of 5 done".
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
-| Every state seen, details and retry work | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot (mixed states) | `06-states.png` | `06-states.png` | `06-states.png` | `06-states.png` |
+| Every state seen; only `broken.wav` fails; details and retry work | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Screenshot (mixed states) | `step07-mac.png` | `step07-win.png` | `step07-wayland.png` | `step07-x11.png` |
 
 ## 8. Batch actions and duplicates
 
-1. Drop the same files again while rows are still running. No new rows appear, the existing rows flash, and the notice says "… already in the queue".
-2. Drop new files and click **Cancel all** while they run. The unfinished rows show **Cancelled** in neutral grey, not red. **Retry** on a cancelled row works.
+1. **Duplicates.** Drop set A again. No new rows appear, the existing rows flash, the notice says "… already in the queue", and the log shows `DROP added=0 duplicates=5 rejected=2`.
+2. **Cancel all.** Click **Clear completed** first. Then drop **set B** and click **Cancel all** at once, while its rows still run. The unfinished rows show **Cancelled** in neutral grey, not red. **Retry** on a cancelled row works.
 3. **Clear completed** removes only the Done rows.
-4. **Open output folder** opens the `loudnorm test` folder in the file manager.
+4. **Open output folder** opens the folder of the last file in the file manager.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | 1–4 behave as described | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot (cancelled rows) | `07-cancelled.png` | `07-cancelled.png` | `07-cancelled.png` | `07-cancelled.png` |
+| Screenshot (cancelled rows) | `step08-mac.png` | `step08-win.png` | `step08-wayland.png` | `step08-x11.png` |
 
 ## 9. Reveal selects the exact file
 
 On the Done row for `tést 音楽 file (1).wav`, click **Reveal**. The file manager should open the `loudnorm test` folder with **that file selected**.
 
-On Linux, GPUI reveals through the XDG desktop portal (`OpenURI.OpenDirectory`). GNOME Files and Dolphin then select the file. If the portal is missing, it falls back to opening the folder with nothing selected. Write down which happened.
+On Linux, GPUI uses the XDG desktop portal, and GNOME Files and Dolphin select the file. If the folder opens with nothing selected, paste any `LOG … Failed to open with dbus` line: that means the portal is missing.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Folder opens with the exact file selected | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | File manager used | Finder | Explorer | | |
-| Screenshot | `08-reveal.png` | `08-reveal.png` | `08-reveal.png` | `08-reveal.png` |
+| Screenshot | `step09-mac.png` | `step09-win.png` | `step09-wayland.png` | `step09-x11.png` |
 
 ## 10. Browse, and the notification while unfocused
 
-1. Click the drop area. The native file picker opens. Pick two of the test files: two rows are added. On Linux, the picker comes from the XDG desktop portal.
-2. Drop the test files again after **Clear completed**, then **immediately click another app** so Loudnorm loses focus. When the batch ends (about 10 s), an OS notification titled **"Batch finished"** should appear, for example "4 of 5 done, 1 failed".
-   - macOS may first ask to allow notifications. Allow them, then repeat.
-   - Windows: it appears from "Loudnorm GPUI Spike" when the app was started from the Start-menu shortcut that the installer created.
-3. Repeat but **keep the window focused**. No notification should appear.
+1. **Browse.** Click the drop area. The native file picker opens (on Linux it comes from the portal). Pick `browse one.wav` and `browse 二.ogg` from set B: two rows are added, and the log shows `BROWSE path=…` lines with the exact names.
+2. **Unfocused.** Click **Clear completed**, drop set A again, then **immediately click another app** so Loudnorm loses focus. When the batch ends (about 10 s), an OS notification titled **"Batch finished"** should appear, for example "4 of 5 done, 1 failed".
+   - The log shows `BATCH finished … window_active=false`, then `NOTIFY via=gpui …`.
+   - macOS asks for permission the first time: allow it, then repeat.
+3. **Focused.** Click **Clear completed**, drop set A, and **click the Loudnorm window right after dropping**, keeping it in front until the batch ends. No notification should appear, and the log shows `window_active=true`. (A Failed `broken.wav` row is not removed by Clear completed, so it may count as a duplicate. That is fine.)
+
+**If no notification appears in 10.2, report it with the log lines instead of judging it yourself.** Paste the `BATCH …`, `NOTIFY …` and any `LOG … notification` lines.
+- Then try the fallback path: quit, start the app with `SPIKE_NOTIFY=notify-rust` set, and repeat 10.2. On Windows, run `$env:SPIKE_NOTIFY="notify-rust"` before `Start-Process`.
+- On Windows, check that Do Not Disturb is off.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Picker adds files | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Notification only when unfocused | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot (notification) | `09-notification.png` | `09-notification.png` | `09-notification.png` | `09-notification.png` |
+| Notification when unfocused (10.2) | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| No notification when focused (10.3) | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Screenshot (notification) | `step10-mac.png` | `step10-win.png` | `step10-wayland.png` | `step10-x11.png` |
 
 ## 11. Close confirmation
 
-1. Drop files, and while rows are still running, close the window with the title-bar close button.
-2. A prompt appears: "Files are still processing", with **Cancel files and close** and **Keep working**. Choose **Keep working**: the window stays and the rows keep going.
+1. Drop set A, and while rows are still running, close the window with the title-bar close button.
+2. A prompt appears: "Files are still processing" with **Cancel files and close** and **Keep working**. Choose **Keep working**: the window stays and the rows keep going.
 3. Close again and choose **Cancel files and close**: the app exits.
-4. Start it again, drop files, and quit with the keyboard: **Cmd+Q** (Mac), **Alt+F4** or **Ctrl+Q** (Windows/Linux). The same prompt should appear.
+4. Start it again, drop files, and quit with the keyboard while rows run: **Cmd+Q** (Mac), **Alt+F4** or **Ctrl+Q** (Windows/Linux). The same prompt should appear.
 5. With nothing running, closing the window quits at once with no prompt.
+
+The log shows `CLOSE blocked …`, then `CLOSE prompt answer=…`.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Prompt on close while busy; both answers work | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | Keyboard quit also prompts | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot (prompt) | `10-close-prompt.png` | `10-close-prompt.png` | `10-close-prompt.png` | `10-close-prompt.png` |
+| Screenshot (prompt) | `step11-mac.png` | `step11-win.png` | `step11-wayland.png` | `step11-x11.png` |
 
 ## 12. Settings controls (gpui-component)
 
 Click **Settings** in the title bar. It is one screen, with no tabs and no Save button.
-1. **Loudness target** select: choose **Podcast (−16 LUFS)**, then **Back**. The status line now reads "Target: −16 LUFS".
-2. Choose **Custom**. In **Custom target (LUFS)**, type `-18.5`, or use the ▲/▼ stepper. The status line follows. Values outside −70…−5 are clamped.
+
+1. **Loudness target** select: choose **Podcast (−16 LUFS)**, then **Back**. The status line reads "Target: −16 LUFS".
+2. Choose **Custom**, then try the **Custom target (LUFS)** number input:
+   - Click **−** and **+** at its sides. They step by 0.5, and the status line follows.
+   - Type a value. Use a **dot** for decimals (`-18.5`); a decimal comma (`-18,5`) is not accepted.
+   - While you type, the status line shows intermediate values clamped to −70…−5. For example, typing `-1` on the way to `-18.5` briefly shows −5. That is expected.
 3. **Notify when batch completes** toggle: turn it off and repeat step 10.2. No notification should appear.
 4. Quit and start again: everything is back to the defaults (memory only, by design).
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
-| Select, number input and toggle all work | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Typing works, including your keyboard layout or IME | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
-| Screenshot | `11-settings.png` | `11-settings.png` | `11-settings.png` | `11-settings.png` |
+| Select, number input (stepper and typing) and toggle work | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Screenshot | `step12-mac.png` | `step12-win.png` | `step12-wayland.png` | `step12-x11.png` |
 
-## 13. Idle cost
+## 13. Typing: keyboard layouts, dead keys, input method
 
-Leave the app idle with no rows for 1 minute. Read its CPU usage in Activity Monitor, Task Manager or `top`. Expect about 0 %.
+In Settings, the **Name suffix** field is plain text. Its hint shows the resulting name ("Saved as: song….wav"), and every change logs `SETTING suffix="…" codepoints=[…]`.
+
+1. Clear the field and type `_ünï` **using a dead key or Compose**, not by pasting:
+   - macOS: Option+U, then `u` gives ü.
+   - Windows: the "US-International" layout, `"` then `u`.
+   - Linux: a layout with dead keys (e.g. "English (US, intl., with dead keys)"), or the Compose key.
+   - Expected log: `codepoints=[U+005F U+00FC U+006E U+00EF]`. A ü that never appears, or a stray `"`, is a **Fail**.
+2. Optional, if you use one: an **input method** (Japanese, Chinese or Korean). Type `日本` and check that the candidate window appears near the field and that committing the text inserts it.
+**Paste the last `SETTING suffix` line.**
+
+| | Mac | Windows | Linux Wayland | Linux X11 |
+|---|---|---|---|---|
+| Dead key / Compose gives `_ünï` (U+00FC, U+00EF) | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Input method (optional) | ☐ Pass ☐ Fail ☐ n/a | ☐ Pass ☐ Fail ☐ n/a | ☐ Pass ☐ Fail ☐ n/a | ☐ Pass ☐ Fail ☐ n/a |
+| Screenshot | `step13-mac.png` | `step13-win.png` | `step13-wayland.png` | `step13-x11.png` |
+
+## 14. Idle cost
+
+Leave the app idle with no rows for 1 minute. Read its CPU usage in Activity Monitor, Task Manager or `top`; expect about 0 %. Then drop files and note the CPU while a "Measuring" spinner turns. It is higher on machines without a GPU.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Idle CPU % | | | | |
+| CPU % with the spinner | | | | |
 | Memory | | | | |
 
 ---
@@ -215,9 +280,11 @@ Leave the app idle with no rows for 1 minute. Read its CPU usage in Activity Mon
 
 | §1a criterion | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
-| 1. Drop delivers correct paths (non-Latin), hover shows | | | | |
-| 2. Reveal selects file; notification; close prompt | | | | |
-| 4. Package installs with the sidecar (Engine line OK) | | | | |
-| 5. Idle CPU near zero | | | | |
+| 1. Drop gives exact paths (non-Latin), hover shows (steps 5–6) | | | | |
+| 2. Reveal selects the file, notification, close prompt (steps 9–11) | | | | |
+| 3. Starts on this machine; renderer line (step 3) | | | | |
+| 4. Package installs with the sidecar, Engine line OK (steps 2–3) | | | | |
+| 5. Idle CPU near zero (step 14) | | | | |
+| Also: theme, settings, typing (steps 4, 12, 13) | | | | |
 
-Notes:
+Notes and pasted log lines:
