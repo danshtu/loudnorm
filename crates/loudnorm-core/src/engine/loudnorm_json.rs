@@ -53,6 +53,7 @@ pub(crate) fn parse_last(stderr: &str) -> Result<Measurement, JsonError> {
                 "dynamic" => Some(NormalizationType::Dynamic),
                 _ => None,
             }),
+        decode_errors: 0,
     })
 }
 

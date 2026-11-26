@@ -94,10 +94,6 @@ async fn every_format_reaches_the_target_next_to_the_original() {
             if o < s {
                 failures.push(format!("{name}: bitrate {o} < source {s}"));
             }
-            assert!(
-                events.contains(&FileEvent::Verifying),
-                "{name}: lossy is verified"
-            );
         } else {
             assert_eq!(out.sample_fmt, src.sample_fmt, "{name}");
             assert_eq!(out.bits_per_sample, src.bits_per_sample, "{name}");
@@ -109,11 +105,23 @@ async fn every_format_reaches_the_target_next_to_the_original() {
             after_lufs,
             after_tp,
             before_lufs,
+            after_is_estimate,
+            ref warnings,
             ..
         } = outcome
         else {
             unreachable!()
         };
+        assert!(warnings.is_empty(), "{name}: clean input: {warnings:?}");
+        // D-34: pink noise peaks far under the ceiling, so lossy outputs are
+        // not verified and show estimates; lossless ones are exact.
+        // Vorbis is always verified (see `EncodePlan::always_verify`).
+        assert_eq!(after_is_estimate, lossy && src.codec != "vorbis", "{name}");
+        assert_eq!(
+            events.contains(&FileEvent::Verifying),
+            lossy && !after_is_estimate,
+            "{name}"
+        );
         eprintln!(
             "{name}: before {before_lufs:.2}, after {after_lufs:.2} / {after_tp:.2}, \
              re-measured {:.2} / {:.2}",
@@ -125,8 +133,14 @@ async fn every_format_reaches_the_target_next_to_the_original() {
                 m.input_i, m.input_tp
             ));
         }
-        // The shown values match the file.
-        if (m.input_i - after_lufs).abs() > 0.2 || (m.input_tp - after_tp).abs() > 0.2 {
+        // The shown values match the file: exactly for lossless outputs,
+        // within the lossy drift D-34 allows for estimates.
+        let (di, dtp) = if after_is_estimate {
+            (0.5, 1.0)
+        } else {
+            (0.05, 0.05)
+        };
+        if (m.input_i - after_lufs).abs() > di || (m.input_tp - after_tp).abs() > dtp {
             failures.push(format!(
                 "{name}: shown {after_lufs:.2}/{after_tp:.2}, file {:.2}/{:.2}",
                 m.input_i, m.input_tp

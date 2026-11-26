@@ -30,8 +30,14 @@ pub struct EncodePlan {
     /// Output file extension without the dot. The input's own extension
     /// (case kept) when the container does not change.
     pub ext: String,
-    /// `true` for lossy outputs, which are verified and corrected (D-32).
+    /// `true` for lossy outputs, which are verified and corrected when risky
+    /// (D-32, D-34).
     pub lossy: bool,
+    /// Verify this lossy output even when its peak is far from the ceiling.
+    /// Set for Vorbis: libvorbis re-encodes at 192 kbit/s and up lose about
+    /// 0.5 LU on full-band material (P3 measured −0.53 LU on pink noise),
+    /// a loudness bias D-34's peak window does not catch.
+    pub always_verify: bool,
     /// The encoder bitrate in bit/s for lossy outputs.
     pub bit_rate: Option<u64>,
     /// Output bit depth for lossless outputs (for the size estimate).
@@ -102,11 +108,15 @@ impl Lossy {
     fn steps(self, sample_rate: u32, channels: u32) -> Vec<u32> {
         let ch = channels.max(1);
         match self {
-            // MPEG-1 layer III (32 kHz and up), else MPEG-2/2.5 rates.
+            // MPEG-1 layer III (32 kHz and up), MPEG-2 (16–24 kHz, at most
+            // 160 kbit/s) and MPEG-2.5 (8–12 kHz, LAME writes at most 64).
             Self::Mp3 if sample_rate >= 32_000 || sample_rate == 0 => vec![
                 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
             ],
-            Self::Mp3 => vec![8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+            Self::Mp3 if sample_rate >= 16_000 => {
+                vec![8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+            }
+            Self::Mp3 => vec![8, 16, 24, 32, 40, 48, 56, 64],
             Self::Aac => {
                 // FFmpeg's AAC encoder caps at 6144 bits per channel per
                 // 1024-sample frame.
@@ -125,9 +135,10 @@ impl Lossy {
             }
             Self::Vorbis => keep_up_to(
                 &[
-                    64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 400, 500, 640, 750, 1000,
+                    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 400, 500, 640,
+                    750, 1000,
                 ],
-                u64::from(250 * ch),
+                u64::from(vorbis_max_kbps(sample_rate, ch)),
             ),
             // libopus: at most 256 kbit/s per channel, 510 for stereo.
             Self::Opus => keep_up_to(
@@ -164,12 +175,17 @@ impl Lossy {
         }
     }
 
-    /// The bitrate to encode at, kbit/s.
+    /// The bitrate to encode at, kbit/s. Never above what the encoder
+    /// accepts at this sample rate and channel count: the source was encoded
+    /// within the same limits, so the cap still keeps "no lower than the
+    /// source".
     fn kbps(self, probe: &Probe) -> u32 {
         let steps = self.steps(probe.sample_rate, probe.channels);
         let top = *steps.last().expect("every codec has steps");
         let wanted = match probe.bit_rate {
-            Some(bps) if bps > 0 => {
+            // Above 10 Mbit/s is no real lossy stream: libvorbis in quality
+            // mode, for one, reports 4294967294.
+            Some(bps) if bps > 0 && bps <= 10_000_000 => {
                 let with_headroom = bps.saturating_mul(100 + self.headroom_percent()) / 100;
                 u32::try_from(with_headroom.div_ceil(1000)).unwrap_or(u32::MAX)
             }
@@ -179,6 +195,30 @@ impl Lossy {
         steps.into_iter().find(|&s| s >= wanted).unwrap_or(top)
     }
 }
+
+/// The highest bitrate libvorbis accepts in bitrate mode, kbit/s, measured
+/// with the pinned engine for 8–48 kHz, mono and stereo. Rates in between
+/// take the lower neighbour; more channels scale the stereo value.
+fn vorbis_max_kbps(sample_rate: u32, channels: u32) -> u32 {
+    let (mono, stereo) = match sample_rate {
+        0 => (224, 500),
+        ..11_025 => (40, 80),
+        ..16_000 => (48, 96),
+        16_000 => (96, 192),
+        ..32_000 => (80, 160),
+        ..44_100 => (160, 320),
+        _ => (224, 500),
+    };
+    match channels {
+        0 | 1 => mono,
+        2 => stereo,
+        n => stereo * n / 2,
+    }
+}
+
+/// libvorbis has no bitrate mode above 50 kHz ("encoder setup failed" for
+/// every bitrate); quality mode is used there.
+const VORBIS_MAX_BITRATE_MODE_RATE: u32 = 50_000;
 
 /// `steps` up to `max`, keeping at least the smallest step.
 fn keep_up_to(steps: &[u32], max: u64) -> Vec<u32> {
@@ -290,6 +330,7 @@ fn forced_flac(probe: &Probe) -> EncodePlan {
         container_args: os(&["-f", "flac"]),
         ext: "flac".into(),
         lossy: false,
+        always_verify: false,
         bit_rate: None,
         bits: Some(bits),
     }
@@ -307,8 +348,15 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
     };
 
     if let Some(lossy) = Lossy::from_codec(codec) {
+        let quality_mode =
+            lossy == Lossy::Vorbis && probe.sample_rate > VORBIS_MAX_BITRATE_MODE_RATE;
         let kbps = lossy.kbps(probe);
-        let mut codec_args = os(&["-c:a", lossy.encoder(), "-b:a", &format!("{kbps}k")]);
+        let mut codec_args = if quality_mode {
+            // The highest quality: no lower than any source.
+            os(&["-c:a", lossy.encoder(), "-q:a", "10"])
+        } else {
+            os(&["-c:a", lossy.encoder(), "-b:a", &format!("{kbps}k")])
+        };
         codec_args.extend(os(lossy.extra_args()));
         let (muxer, ext) = match lossy {
             Lossy::Mp3 => ("mp3", keep(Container::Mp3)),
@@ -336,7 +384,8 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
             container_args: os(&["-f", muxer]),
             ext,
             lossy: true,
-            bit_rate: Some(u64::from(kbps) * 1000),
+            always_verify: lossy == Lossy::Vorbis,
+            bit_rate: (!quality_mode).then(|| u64::from(kbps) * 1000),
             bits: None,
         };
     }
@@ -358,6 +407,7 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
             container_args,
             ext,
             lossy: false,
+            always_verify: false,
             bit_rate: None,
             bits,
         };
@@ -376,6 +426,7 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
                 container_args: os(&["-f", muxer]),
                 ext,
                 lossy: false,
+                always_verify: false,
                 bit_rate: None,
                 bits: Some(bits),
             }
@@ -393,6 +444,7 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
                 container_args: os(&["-f", "ipod"]),
                 ext: keep(Container::Mp4),
                 lossy: false,
+                always_verify: false,
                 bit_rate: None,
                 bits: Some(bits),
             }
@@ -440,8 +492,23 @@ pub fn strip_gain_tags(probe: &Probe) -> Vec<OsString> {
 }
 
 /// Estimated output size in bytes, for the free-space check. `input_len` is
-/// used when the duration is unknown.
+/// used when the duration is unknown, and bounds the estimate otherwise: a
+/// bogus duration in a header (days, for a 5 MB file) must not demand
+/// hundreds of GB. The bound is 64× the input when lossy becomes lossless
+/// (a 32 kbit/s MP3 to 24-bit PCM is about 70×; such files are tiny) and 8×
+/// otherwise (FLAC to WAV is about 2×, a low-bitrate source raised to the
+/// lossy floor up to 6×).
 pub fn estimate_bytes(probe: &Probe, plan: &EncodePlan, input_len: u64) -> u64 {
+    let from_duration = estimate_from_duration(probe, plan, input_len);
+    if input_len == 0 {
+        return from_duration;
+    }
+    let source_lossy = Lossy::from_codec(&probe.codec).is_some();
+    let factor = if source_lossy && !plan.lossy { 64 } else { 8 };
+    from_duration.min(input_len.saturating_mul(factor))
+}
+
+fn estimate_from_duration(probe: &Probe, plan: &EncodePlan, input_len: u64) -> u64 {
     let Some(secs) = probe.duration.filter(|d| d.is_finite() && *d > 0.0) else {
         // Without a duration, assume the output is about as large as the
         // input, or ten times larger when lossy becomes lossless.
@@ -743,6 +810,11 @@ mod tests {
         let p = plan(&wav, OutputFormat::Lossless, "wav");
         let flac = estimate_bytes(&wav, &p, 0);
         assert_eq!(flac, (44_100.0 * 2.0 * 3.0 * 60.0 * 0.7_f64).ceil() as u64);
+        // A bogus 16-day duration in a 5 MB file is bounded by the file size.
+        let mut bogus = wav.clone();
+        bogus.duration = Some(16.0 * 86_400.0);
+        let p = same(&bogus, "wav");
+        assert_eq!(estimate_bytes(&bogus, &p, 5_000_000), 40_000_000);
         let mut unknown = mp3.clone();
         unknown.duration = None;
         assert_eq!(

@@ -15,11 +15,13 @@
 //! 3. **Normalize** into a hidden temp file in the destination folder,
 //!    `.<stem>.loudnorm-<jobid>.partial.<ext>`, listed in the crash journal
 //!    (D-07).
-//! 4. **Verify** lossy outputs (D-32): measure the encoded temp file; if it is
+//! 4. **Verify** risky lossy outputs (D-32, D-34): when the planned true peak
+//!    is within 1 dB of the ceiling, measure the encoded temp file; if it is
 //!    more than 0.3 LU off the plan or over the ceiling, correct the gain
 //!    once into a second temp file, measure that too, and keep the better
-//!    of the two. Lossy "after" values are measured; lossless ones are
-//!    computed (exact for a linear gain).
+//!    of the two. Verified "after" values are measured; lossless ones are
+//!    computed (exact for a linear gain); other lossy ones are computed and
+//!    flagged as estimates.
 //! 5. **Finalize**: rename the temp file into place (atomically replacing the
 //!    original in overwrite-original mode), re-checking the name conflict in
 //!    case another program created the file meanwhile.
@@ -107,15 +109,23 @@ pub enum FileOutcome {
     Done {
         /// Integrated loudness of the input, LUFS.
         before_lufs: f64,
-        /// Integrated loudness of the output, LUFS: measured for lossy
-        /// outputs, computed from the linear gain for lossless ones.
+        /// Integrated loudness of the output, LUFS: measured for verified
+        /// lossy outputs, computed from the linear gain otherwise.
         after_lufs: f64,
         /// True peak of the output, dBTP (measured or computed, as above).
         after_tp: f64,
         /// The gain was lowered to keep the true peak under the ceiling, so
         /// the output is quieter than the target (D-27).
         limited_by_peak: bool,
+        /// `true` for lossy outputs that were not verified (D-34): the
+        /// "after" values are computed, and lossy encoding can move them a
+        /// little. `false` for lossless outputs (exact) and verified lossy
+        /// ones (measured). The UI shows estimates as such.
+        after_is_estimate: bool,
         output: PathBuf,
+        /// Things worth logging that did not stop the job, for example
+        /// damaged stretches the decoder skipped.
+        warnings: Vec<String>,
     },
     Failed(Failure),
     Cancelled,
@@ -187,10 +197,34 @@ impl PipelineCtx {
     pub fn journal(&self) -> Option<&Arc<Journal>> {
         self.journal.as_ref()
     }
+
+    /// Registers inputs that no output may overwrite (P4 registers every
+    /// queued input of the batch). Each job also protects its own input.
+    pub fn protect_inputs<P: AsRef<Path>>(&self, inputs: impl IntoIterator<Item = P>) {
+        for p in inputs {
+            self.reservations.protect(p.as_ref());
+        }
+    }
+
+    /// Ends a batch: forgets the protected inputs and the output names of
+    /// finished jobs, which are otherwise kept so later jobs of the batch
+    /// get `(2)` instead of overwriting them.
+    pub fn release_batch(&self) {
+        self.reservations.release_batch();
+    }
 }
 
 /// A lossy output more than this far from the plan is corrected (D-32), LU.
 pub const VERIFY_TOLERANCE_LU: f64 = 0.3;
+
+/// D-34: a lossy output is verified only if its planned true peak is within
+/// this many dB of the ceiling (every peak-limited plan is).
+pub const VERIFY_WINDOW_DB: f64 = 1.0;
+
+/// `true` if a lossy output with this plan is verified (D-34).
+pub fn is_risky(plan: &GainPlan, params: &LoudnormParams) -> bool {
+    plan.limited_by_peak || plan.expected_tp > params.tp - VERIFY_WINDOW_DB
+}
 
 /// Extra free space required beyond the estimate: 10 % plus 10 MB.
 fn space_needed(estimate: u64) -> u64 {
@@ -249,8 +283,9 @@ fn cancelled(cancel: &CancellationToken) -> Result<(), Stop> {
     }
 }
 
-/// Preflight of the input itself: it exists and opens for reading.
-fn check_input(input: &Path) -> Result<u64, Failure> {
+/// Preflight of the input itself: it exists and opens for reading. Returns
+/// its metadata, to notice later changes.
+fn check_input(input: &Path) -> Result<fs::Metadata, Failure> {
     let meta = fs::metadata(input).map_err(|e| {
         let kind = if e.kind() == io::ErrorKind::NotFound {
             FailureKind::Missing
@@ -279,7 +314,14 @@ fn check_input(input: &Path) -> Result<u64, Failure> {
             format!("{} is empty (0 bytes)", input.display()),
         ));
     }
-    Ok(meta.len())
+    Ok(meta)
+}
+
+/// `true` if `input` still has the length and modification time it had at
+/// preflight.
+fn unchanged_since(input: &Path, before: &fs::Metadata) -> bool {
+    fs::metadata(input)
+        .is_ok_and(|now| now.len() == before.len() && now.modified().ok() == before.modified().ok())
 }
 
 /// Preflight of the output folder: it is a folder and accepts a new file.
@@ -294,27 +336,50 @@ fn check_output_dir(dir: &Path, id: JobId) -> Result<(), Failure> {
         }
         Err(e) => return Err(errors::from_output_io("output folder", dir, &e)),
     }
-    let probe = dir.join(format!(
-        ".loudnorm-write-check-{id}-{}.tmp",
-        std::process::id()
-    ));
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            Ok(())
+    write_check(dir, write_check_names(dir, id))
+}
+
+/// Fresh, unpredictable names for the write check.
+fn write_check_names(dir: &Path, id: JobId) -> impl Iterator<Item = PathBuf> + '_ {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    (0..16).map(move |_| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        dir.join(format!(
+            ".loudnorm-write-check-{}-{id}-{n}-{nanos:09}.tmp",
+            std::process::id()
+        ))
+    })
+}
+
+/// Creates (exclusively) and deletes the first of `names` that does not
+/// exist. Never deletes a file it did not create.
+fn write_check(dir: &Path, names: impl Iterator<Item = PathBuf>) -> Result<(), Failure> {
+    for probe in names {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(f) => {
+                drop(f);
+                let _ = fs::remove_file(&probe);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(errors::from_output_io("writing a test file in", dir, &e)),
         }
-        // A leftover probe from a crash still proves nothing; try once more
-        // under another name is overkill: it is ours, remove and accept.
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&probe);
-            Ok(())
-        }
-        Err(e) => Err(errors::from_output_io("writing a test file in", dir, &e)),
     }
+    Err(Failure::new(
+        FailureKind::Other,
+        format!(
+            "could not find a free name for a test file in {}",
+            dir.display()
+        ),
+    ))
 }
 
 /// Where the output goes and what it is called, from sanitized settings.
@@ -374,7 +439,9 @@ async fn run_inner(
         lra: settings.loudness_range,
     };
 
-    let input_len = check_input(input)?;
+    let input_meta = check_input(input)?;
+    let input_len = input_meta.len();
+    ctx.reservations.protect(input);
     let input_ext = input
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
@@ -416,6 +483,16 @@ async fn run_inner(
             )
             .into());
         }
+        Err(NoPick::Folder(path)) => {
+            return Err(Failure::new(
+                FailureKind::OutputNotWritable,
+                format!(
+                    "a folder named {} is where the output should go",
+                    path.display()
+                ),
+            )
+            .into());
+        }
     };
 
     events(FileEvent::Measuring);
@@ -445,9 +522,11 @@ async fn run_inner(
         codec_args: enc.codec_args.clone(),
         container_args: enc.container_args.clone(),
     };
-    normalize(engine, &nj, cancel, events).await?;
+    let encoded = normalize(engine, &nj, cancel, events).await?;
+    let mut decode_errors = measured.decode_errors.max(encoded.decode_errors);
 
-    let (after_i, after_tp, limited) = if enc.lossy && ctx.verify_lossy {
+    let verify = enc.lossy && ctx.verify_lossy && (enc.always_verify || is_risky(&plan, &params));
+    let (after_i, after_tp, limited) = if verify {
         let second_temp = || {
             TempOutput::create(
                 &spec.dir,
@@ -458,7 +537,7 @@ async fn run_inner(
             )
             .map_err(|e| errors::from_output_io("creating a temp file in", &spec.dir, &e))
         };
-        verify_and_correct(
+        let v = verify_and_correct(
             engine,
             &mut nj,
             &mut temp,
@@ -467,13 +546,42 @@ async fn run_inner(
             cancel,
             events,
         )
-        .await?
+        .await?;
+        decode_errors = decode_errors.max(v.decode_errors);
+        (v.i, v.tp, v.limited)
     } else {
         (plan.expected_i, plan.expected_tp, plan.limited_by_peak)
     };
     cancelled(cancel)?;
 
+    let mut warnings = Vec::new();
+    if decode_errors > 0 {
+        let what = format!(
+            "{} has {decode_errors} damaged stretch(es) that the decoder skipped",
+            input.display()
+        );
+        if spec.is_original {
+            // Never replace the user's only copy with a result made from a
+            // damaged read.
+            return Err(Failure::new(
+                FailureKind::Unreadable,
+                format!("{what}; the original was left unchanged"),
+            )
+            .into());
+        }
+        warnings.push(what);
+    }
     if spec.is_original {
+        if !unchanged_since(input, &input_meta) {
+            return Err(Failure::new(
+                FailureKind::Other,
+                format!(
+                    "{}: the file changed while it was being processed, so it was not replaced",
+                    input.display()
+                ),
+            )
+            .into());
+        }
         copy_permissions(input, temp.path());
     }
     let output = finalize(ctx, &spec, picked, &mut temp)?;
@@ -483,7 +591,9 @@ async fn run_inner(
             after_lufs: after_i,
             after_tp,
             limited_by_peak: limited,
+            after_is_estimate: enc.lossy && !verify,
             output,
+            warnings,
         },
         None => FileOutcome::Skipped {
             reason: format!(
@@ -503,6 +613,7 @@ fn check_space(
 ) -> Result<(), Failure> {
     let mut estimate = estimate_bytes(probe, enc, input_len);
     if enc.lossy && ctx.verify_lossy {
+        // Not yet known whether it will be verified (D-34): assume so.
         // A correction (D-32) briefly needs a second copy.
         estimate = estimate.saturating_mul(2);
     }
@@ -579,6 +690,15 @@ fn miss(m: &Measurement, target_i: f64, params: &LoudnormParams) -> (bool, f64) 
     }
 }
 
+/// What verifying found about the kept encode.
+struct Verified {
+    i: f64,
+    tp: f64,
+    limited: bool,
+    /// Decoder errors in the input while re-encoding for a correction.
+    decode_errors: u32,
+}
+
 /// D-32: measure the encoded output and correct at most once. Returns the
 /// measured loudness and true peak of the kept file, and whether the peak
 /// limited its gain.
@@ -596,7 +716,7 @@ async fn verify_and_correct(
     params: &LoudnormParams,
     cancel: &CancellationToken,
     events: &mut impl FnMut(FileEvent),
-) -> Result<(f64, f64, bool), Stop> {
+) -> Result<Verified, Stop> {
     let input = nj.input.clone();
     events(FileEvent::Verifying);
     let first = engine
@@ -604,8 +724,14 @@ async fn verify_and_correct(
         .await
         .map_err(|e| engine_err(Step::Verify, &input, e))?;
     let plan = nj.gain;
+    let keep_first = Verified {
+        i: first.input_i,
+        tp: first.input_tp,
+        limited: plan.limited_by_peak,
+        decode_errors: 0,
+    };
     if !needs_correction(&first, &plan, params) {
-        return Ok((first.input_i, first.input_tp, plan.limited_by_peak));
+        return Ok(keep_first);
     }
     cancelled(cancel)?;
     let corrected = corrected_plan(&first, &plan, params);
@@ -613,7 +739,7 @@ async fn verify_and_correct(
     let mut cj = nj.clone();
     cj.gain = corrected;
     cj.output = second_file.path().to_owned();
-    normalize(engine, &cj, cancel, events).await?;
+    let reencoded = normalize(engine, &cj, cancel, events).await?;
     events(FileEvent::Verifying);
     let second = engine
         .measure(second_file.path(), params, cancel)
@@ -624,9 +750,17 @@ async fn verify_and_correct(
         // Keep the correction; the first encode is deleted on drop.
         *temp = second_file;
         *nj = cj;
-        Ok((second.input_i, second.input_tp, corrected.limited_by_peak))
+        Ok(Verified {
+            i: second.input_i,
+            tp: second.input_tp,
+            limited: corrected.limited_by_peak,
+            decode_errors: reencoded.decode_errors,
+        })
     } else {
-        Ok((first.input_i, first.input_tp, plan.limited_by_peak))
+        Ok(Verified {
+            decode_errors: reencoded.decode_errors,
+            ..keep_first
+        })
     }
 }
 
@@ -650,7 +784,13 @@ fn finalize(
 ) -> Result<Option<PathBuf>, Failure> {
     loop {
         match temp.persist(&picked.path, picked.replace) {
-            Ok(()) => return Ok(Some(picked.path)),
+            Ok(()) => {
+                let path = picked.path.clone();
+                // Claimed until the batch ends, so a later job of the batch
+                // does not overwrite it.
+                picked.keep();
+                return Ok(Some(path));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 // Someone created the file meanwhile: apply the policy again.
                 if spec.conflict == Conflict::Skip {
@@ -685,6 +825,7 @@ mod tests {
             output_i: None,
             output_tp: None,
             normalization_type: None,
+            decode_errors: 0,
         }
     }
 
@@ -737,6 +878,41 @@ mod tests {
         fs::create_dir(&d).unwrap();
         assert!(!is_supported_input(&d), "folders are rejected");
         assert!(!is_supported_input(&dir.path().join("missing.wav")));
+    }
+
+    #[test]
+    fn the_write_check_never_deletes_a_file_it_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = dir.path().join(".loudnorm-write-check-a.tmp");
+        fs::write(&theirs, b"someone else's").unwrap();
+        let mine = dir.path().join(".loudnorm-write-check-b.tmp");
+        write_check(dir.path(), [theirs.clone(), mine.clone()].into_iter()).unwrap();
+        assert_eq!(fs::read(&theirs).unwrap(), b"someone else's");
+        assert!(!mine.exists(), "its own probe file is removed");
+        // Only taken names: an error, and still nothing deleted.
+        assert!(write_check(dir.path(), [theirs.clone()].into_iter()).is_err());
+        assert!(theirs.exists());
+        // The real names are fresh each time.
+        let a: Vec<_> = write_check_names(dir.path(), JobId(1)).take(3).collect();
+        assert_eq!(a.len(), 3);
+        assert!(a[0] != a[1] && a[1] != a[2]);
+        check_output_dir(dir.path(), JobId(1)).unwrap();
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the pre-existing file is left");
+    }
+
+    #[test]
+    fn verify_window() {
+        let plan = |tp: f64, limited: bool| GainPlan {
+            gain_db: 0.0,
+            limited_by_peak: limited,
+            expected_i: -14.0,
+            expected_tp: tp,
+        };
+        assert!(is_risky(&plan(-1.1, true), &P));
+        assert!(is_risky(&plan(-1.9, false), &P));
+        assert!(!is_risky(&plan(-2.0, false), &P));
+        assert!(!is_risky(&plan(-6.0, false), &P));
     }
 
     #[test]

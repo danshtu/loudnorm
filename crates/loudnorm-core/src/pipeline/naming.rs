@@ -12,41 +12,64 @@ use std::time::Duration;
 use crate::journal::Journal;
 use crate::settings::Conflict;
 
-/// Output names that running jobs have claimed, so two jobs never write the
-/// same file (for example `a.wav` and `a.mp3` both becoming
-/// `a_normalized.flac` under forced lossless). Names compare
+/// Paths no output may land on, shared by all jobs of a batch:
+///
+/// - **Taken:** output names claimed by running jobs, so two jobs never
+///   write the same file (for example `a.wav` and `a.mp3` both becoming
+///   `a_normalized.flac` under forced lossless).
+/// - **Kept:** outputs of finished jobs, still claimed until
+///   [`Reservations::release_batch`], so a later job of the same batch gets
+///   `(2)` instead of overwriting them.
+/// - **Protected:** inputs (of every job of the batch), never overwritten
+///   by an output, even under the overwrite policy or through a symlink.
+///
+/// Paths compare by their resolved location (symlinks followed), and
 /// case-insensitively on Windows and macOS, whose file systems usually do.
 #[derive(Debug, Default)]
 pub(crate) struct Reservations {
-    taken: Mutex<HashSet<OsString>>,
+    inner: Mutex<Sets>,
 }
 
-/// A claimed output name; released when dropped.
+#[derive(Debug, Default)]
+struct Sets {
+    taken: HashSet<OsString>,
+    kept: HashSet<OsString>,
+    protected: HashSet<OsString>,
+}
+
+/// A claimed output name; released when dropped, unless kept.
 #[derive(Debug)]
 pub(crate) struct Reservation {
     owner: Arc<Reservations>,
     key: OsString,
 }
 
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.owner
-            .taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+impl Reservation {
+    /// Keeps the name claimed after the job ends, until the batch is
+    /// released.
+    pub fn keep(self) {
+        let mut sets = self.owner.lock();
+        sets.kept.insert(self.key.clone());
+        drop(sets);
+        std::mem::forget(self);
     }
 }
 
-/// The comparison key of `path`: its directory resolved (so two spellings of
-/// one folder match) plus its file name, case-folded where the OS ignores
-/// case.
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.owner.lock().taken.remove(&self.key);
+    }
+}
+
+/// The comparison key of `path`: the resolved file if it exists (so a
+/// symlink matches its target), otherwise its resolved directory plus its
+/// name; case-folded where the OS ignores case.
 fn key(path: &Path) -> OsString {
-    let (dir, name) = (path.parent(), path.file_name());
-    let joined = match (dir.and_then(|d| fs::canonicalize(d).ok()), name) {
-        (Some(d), Some(n)) => d.join(n),
-        _ => path.to_owned(),
-    };
+    let resolved = fs::canonicalize(path).ok().or_else(|| {
+        let (dir, name) = (path.parent()?, path.file_name()?);
+        Some(fs::canonicalize(dir).ok()?.join(name))
+    });
+    let joined = resolved.unwrap_or_else(|| path.to_owned());
     if cfg!(any(windows, target_os = "macos")) {
         joined.to_string_lossy().to_lowercase().into()
     } else {
@@ -55,22 +78,45 @@ fn key(path: &Path) -> OsString {
 }
 
 impl Reservations {
-    fn try_take(self: &Arc<Self>, path: &Path) -> Option<Reservation> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Sets> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Claims `path`, unless another job has it or it is a protected input
+    /// (allowed only for overwrite-original replacing its own input).
+    fn try_take(self: &Arc<Self>, path: &Path, allow_protected: bool) -> Option<Reservation> {
         let key = key(path);
-        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
-        taken.insert(key.clone()).then(|| Reservation {
+        let mut sets = self.lock();
+        if !allow_protected && sets.protected.contains(&key) {
+            return None;
+        }
+        sets.taken.insert(key.clone()).then(|| Reservation {
             owner: Arc::clone(self),
             key,
         })
     }
 
-    /// `true` if `path` is claimed by a running job.
+    /// Never writes an output over `input`.
+    pub fn protect(&self, input: &Path) {
+        let key = key(input);
+        self.lock().protected.insert(key);
+    }
+
+    /// Ends a batch: forgets kept outputs and protected inputs. Running jobs
+    /// keep their claims.
+    pub fn release_batch(&self) {
+        let mut sets = self.lock();
+        let kept = std::mem::take(&mut sets.kept);
+        for k in kept {
+            sets.taken.remove(&k);
+        }
+        sets.protected.clear();
+    }
+
+    /// `true` if `path` is claimed by a running or kept job.
     #[cfg(test)]
     fn is_taken(&self, path: &Path) -> bool {
-        self.taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&key(path))
+        self.lock().taken.contains(&key(path))
     }
 }
 
@@ -90,7 +136,14 @@ pub(crate) struct Picked {
     pub replace: Replace,
     /// The counter used, 1 for none (for picking again at finalize time).
     pub counter: u32,
-    _reservation: Reservation,
+    reservation: Reservation,
+}
+
+impl Picked {
+    /// The output is in place: keep its name claimed for the batch.
+    pub fn keep(self) {
+        self.reservation.keep();
+    }
 }
 
 /// The parts an output name is built from: `<base>.<ext>` in `dir`, with
@@ -127,6 +180,8 @@ pub(crate) enum NoPick {
     Skip(PathBuf),
     /// Thousands of numbered copies exist; something is wrong.
     TooMany,
+    /// The overwrite policy would replace a folder.
+    Folder(PathBuf),
 }
 
 /// Highest counter tried before giving up.
@@ -148,12 +203,12 @@ pub(crate) fn pick(
         // on the same file out, so a clash here is a bug: count up anyway
         // rather than corrupt the original.
         let path = spec.path(1);
-        if let Some(r) = reservations.try_take(&path) {
+        if let Some(r) = reservations.try_take(&path, true) {
             return Ok(Picked {
                 path,
                 replace: Replace::Yes,
                 counter: 1,
-                _reservation: r,
+                reservation: r,
             });
         }
     }
@@ -165,25 +220,28 @@ pub(crate) fn pick(
                 if on_disk {
                     return Err(NoPick::Skip(path));
                 }
-                return match reservations.try_take(&path) {
+                return match reservations.try_take(&path, false) {
                     Some(r) => Ok(Picked {
                         path,
                         replace: Replace::No,
                         counter,
-                        _reservation: r,
+                        reservation: r,
                     }),
                     None => Err(NoPick::Skip(path)),
                 };
             }
             Conflict::Overwrite if counter == 1 => {
-                // Replace what is on disk, but never another job's output:
-                // then fall through to a counter.
-                if let Some(r) = reservations.try_take(&path) {
+                if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    return Err(NoPick::Folder(path));
+                }
+                // Replace what is on disk, but never another job's output or
+                // an input: then fall through to a counter.
+                if let Some(r) = reservations.try_take(&path, false) {
                     return Ok(Picked {
                         path,
                         replace: Replace::Yes,
                         counter,
-                        _reservation: r,
+                        reservation: r,
                     });
                 }
             }
@@ -191,12 +249,12 @@ pub(crate) fn pick(
                 if on_disk {
                     continue;
                 }
-                if let Some(r) = reservations.try_take(&path) {
+                if let Some(r) = reservations.try_take(&path, false) {
                     return Ok(Picked {
                         path,
                         replace: Replace::No,
                         counter,
-                        _reservation: r,
+                        reservation: r,
                     });
                 }
             }
@@ -235,7 +293,9 @@ impl TempOutput {
             .chars()
             .take(TEMP_STEM_CHARS)
             .collect();
-        let ext = if ext.is_empty() { "tmp" } else { ext };
+        // Every output extension is a supported input extension, which the
+        // journal sweep checks (`journal::is_temp_file_name`).
+        let ext = if ext.is_empty() { "flac" } else { ext };
         for attempt in 1..=100u32 {
             let id = if attempt == 1 {
                 job_id.to_string()
@@ -243,26 +303,32 @@ impl TempOutput {
                 format!("{job_id}-{attempt}")
             };
             let path = dir.join(format!(".{stem}.loudnorm-{id}.partial.{ext}"));
-            if let Some(j) = &journal {
-                j.add_temp(&path);
-            }
-            let mut temp = Self {
-                path,
-                journal: journal.clone(),
-                done: false,
+            // Journal first, so a crash right after creating the file still
+            // leaves it listed. `false` means the entry was already there:
+            // it belongs to a live temp of this run (a correction's first
+            // encode), which must stay journaled.
+            let added = journal.as_ref().is_some_and(|j| j.add_temp(&path));
+            let unjournal = || {
+                if added && let Some(j) = &journal {
+                    j.remove_temp(&path);
+                }
             };
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&temp.path)
+                .open(&path)
             {
-                Ok(_) => return Ok(temp),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    // Not ours: forget it without deleting it.
-                    temp.forget();
+                Ok(_) => {
+                    return Ok(Self {
+                        path,
+                        journal,
+                        done: false,
+                    });
                 }
+                // Not ours to reuse or delete: try the next name.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => unjournal(),
                 Err(e) => {
-                    temp.forget();
+                    unjournal();
                     return Err(e);
                 }
             }
@@ -395,8 +461,85 @@ mod tests {
     fn reservations_ignore_case_where_the_os_does() {
         let dir = tempfile::tempdir().unwrap();
         let r = Arc::new(Reservations::default());
-        let _a = r.try_take(&dir.path().join("A.flac")).unwrap();
-        assert!(r.try_take(&dir.path().join("a.FLAC")).is_none());
+        let _a = r.try_take(&dir.path().join("A.flac"), false).unwrap();
+        assert!(r.try_take(&dir.path().join("a.FLAC"), false).is_none());
+    }
+
+    #[test]
+    fn kept_outputs_and_protected_inputs_block_until_the_batch_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Arc::new(Reservations::default());
+        let s = spec(dir.path(), Conflict::Overwrite);
+        // A finished job's output stays claimed.
+        let first = pick(&r, &s, 1).unwrap();
+        fs::write(&first.path, b"first").unwrap();
+        first.keep();
+        let second = pick(&r, &s, 1).unwrap();
+        assert_eq!(
+            second.path,
+            s.path(2),
+            "never overwrites the batch's own output"
+        );
+        drop(second);
+        // A protected input is never overwritten, even under "overwrite".
+        r.release_batch();
+        r.protect(&s.path(1));
+        let third = pick(&r, &s, 1).unwrap();
+        assert_eq!(third.path, s.path(2));
+        drop(third);
+        r.release_batch();
+        assert_eq!(pick(&r, &s, 1).unwrap().path, s.path(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_input_protects_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Arc::new(Reservations::default());
+        let s = spec(dir.path(), Conflict::Overwrite);
+        fs::write(s.path(1), b"real input").unwrap();
+        let link = dir.path().join("a.wav");
+        std::os::unix::fs::symlink(s.path(1), &link).unwrap();
+        r.protect(&link);
+        assert_eq!(pick(&r, &s, 1).unwrap().path, s.path(2));
+    }
+
+    #[test]
+    fn a_folder_at_the_output_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Arc::new(Reservations::default());
+        fs::create_dir(spec(dir.path(), Conflict::Overwrite).path(1)).unwrap();
+        assert!(matches!(
+            pick(&r, &spec(dir.path(), Conflict::Overwrite), 1),
+            Err(NoPick::Folder(_))
+        ));
+        let p = pick(&r, &spec(dir.path(), Conflict::RenameWithCounter), 1).unwrap();
+        assert_eq!(p.counter, 2);
+        assert!(matches!(
+            pick(&r, &spec(dir.path(), Conflict::Skip), 1),
+            Err(NoPick::Skip(_))
+        ));
+    }
+
+    #[test]
+    fn a_second_temp_keeps_the_first_journaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let j = Journal::open(data.path().join("journal.json"));
+        let first =
+            TempOutput::create(dir.path(), "x".as_ref(), 7, "mp3", Some(j.clone())).unwrap();
+        let second =
+            TempOutput::create(dir.path(), "x".as_ref(), 7, "mp3", Some(j.clone())).unwrap();
+        assert_ne!(first.path(), second.path());
+        let mut listed = j.temp_files();
+        listed.sort();
+        let mut want = vec![first.path().to_owned(), second.path().to_owned()];
+        want.sort();
+        assert_eq!(listed, want, "both live temps are journaled");
+        drop(second);
+        assert_eq!(j.temp_files(), [first.path().to_owned()]);
+        drop(first);
+        assert!(j.temp_files().is_empty());
     }
 
     #[test]

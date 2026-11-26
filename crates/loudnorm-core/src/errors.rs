@@ -168,6 +168,16 @@ fn stderr_says_invalid_input(stderr: &str) -> bool {
         || s.contains("moov atom not found")
 }
 
+/// Text in engine stderr that means the format is fine but the engine has
+/// no decoder for the codec inside it (for example ADPCM in a `.wav`).
+fn stderr_says_no_decoder(stderr: &str) -> bool {
+    let s = stderr.to_ascii_lowercase();
+    s.contains("no decoder found")
+        || (s.contains("decoder") && s.contains("not found"))
+        || s.contains("unsupported codec")
+        || s.contains("unknown codec")
+}
+
 /// Maps an io error from the pipeline's own file work (temp file, rename).
 pub(crate) fn from_output_io(what: &str, path: &Path, e: &io::Error) -> Failure {
     let detail = format!("{what} {}: {e}", path.display());
@@ -237,19 +247,19 @@ pub(crate) fn from_engine(step: Step, input: &Path, e: EngineError) -> Mapped {
                     format!("{label}: {}\n{stderr_tail}", input.display()),
                 ));
             }
-            let kind = if stderr_says_disk_full(&stderr_tail) {
-                FailureKind::DiskFull
-            } else {
-                match step {
-                    Step::Probe => FailureKind::Unreadable,
-                    Step::Measure if stderr_says_invalid_input(&stderr_tail) => {
-                        FailureKind::Unreadable
-                    }
-                    Step::Normalize | Step::Verify if stderr_says_output_denied(&stderr_tail) => {
-                        FailureKind::OutputNotWritable
-                    }
-                    _ => FailureKind::Other,
+            // Only the passes that write can run out of space; elsewhere a
+            // "No space left on device" in stderr is just part of a file
+            // name or of the file's own content.
+            let writes = matches!(step, Step::Normalize | Step::Verify);
+            let kind = match step {
+                Step::Probe => FailureKind::Unreadable,
+                _ if writes && stderr_says_disk_full(&stderr_tail) => FailureKind::DiskFull,
+                _ if stderr_says_no_decoder(&stderr_tail) => FailureKind::Unreadable,
+                Step::Measure if stderr_says_invalid_input(&stderr_tail) => FailureKind::Unreadable,
+                _ if writes && stderr_says_output_denied(&stderr_tail) => {
+                    FailureKind::OutputNotWritable
                 }
+                _ => FailureKind::Other,
             };
             Mapped::Failed(Failure::new(
                 kind,
@@ -356,6 +366,25 @@ mod tests {
         assert_eq!(
             kind(from_engine(Step::Measure, here(), failed("boom"))),
             Some(FailureKind::Other)
+        );
+        // A file named like a disk-full message is not a full disk.
+        assert_eq!(
+            kind(from_engine(
+                Step::Measure,
+                here(),
+                failed("No space left on device.wav: Invalid data found when processing input")
+            )),
+            Some(FailureKind::Unreadable)
+        );
+        assert_eq!(
+            kind(from_engine(
+                Step::Measure,
+                here(),
+                failed(
+                    "[aist#0:0/adpcm_ms] Decoding requested, but no decoder found for: adpcm_ms"
+                )
+            )),
+            Some(FailureKind::Unreadable)
         );
         assert_eq!(
             kind(from_engine(

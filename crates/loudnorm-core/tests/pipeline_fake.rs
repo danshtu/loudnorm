@@ -77,6 +77,8 @@ async fn storage_full_from_the_engine_is_disk_full() {
 async fn the_free_space_estimate_is_checked_before_any_work() {
     let dir = tempfile::tempdir().unwrap();
     let wav = input(dir.path(), "a.wav");
+    // Large enough that the size bound (8× the input) does not apply.
+    fs::write(&wav, vec![0u8; 2_000_000]).unwrap();
     // 60 s of 16-bit stereo 44.1 kHz WAV is 10.6 MB; with 10 % plus 10 MB,
     // 21.6 MB are needed.
     let need = 44_100u64 * 2 * 2 * 60;
@@ -226,9 +228,11 @@ async fn no_audio_stream_is_unreadable() {
 fn lossy_engine(
     verify: impl Fn(usize) -> loudnorm_core::engine::Measurement + Send + Sync + 'static,
 ) -> FakeEngine {
+    // −20 LUFS / −7.5 dBTP: +6 dB to −14 LUFS puts the peak at −1.5 dBTP,
+    // within 1 dB of the ceiling, so the output is verified (D-34).
     FakeEngine::ok(fake::mp3_probe()).with_measure(move |_, n| {
         Ok(if n == 0 {
-            fake::measurement(-20.0, -10.0)
+            fake::measurement(-20.0, -7.5)
         } else {
             verify(n)
         })

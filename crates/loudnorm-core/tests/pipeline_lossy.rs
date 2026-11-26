@@ -108,12 +108,15 @@ async fn worst_lossy_cases_end_within_tolerance_with_at_most_one_correction() {
         let FileOutcome::Done {
             after_lufs,
             after_tp,
+            after_is_estimate,
             output,
             ..
         } = outcome
         else {
             panic!("{name}: {outcome:?}")
         };
+        let risky = loudnorm_core::pipeline::is_risky(&plan, &STREAMING);
+        assert_eq!(after_is_estimate, !risky, "{name}: D-34");
         let normalizes = counter.normalizes.load(Ordering::SeqCst);
         let corrections = normalizes - 1;
         let verifies = events
@@ -121,7 +124,11 @@ async fn worst_lossy_cases_end_within_tolerance_with_at_most_one_correction() {
             .filter(|e| **e == FileEvent::Verifying)
             .count();
         assert!(normalizes <= 2, "{name}: at most one correction");
-        assert_eq!(verifies, normalizes, "{name}: each encode is verified");
+        if risky {
+            assert_eq!(verifies, normalizes, "{name}: each encode is verified");
+        } else {
+            assert_eq!((verifies, normalizes), (0, 1), "{name}: not verified");
+        }
         assert!(
             counter.live.lock().unwrap().is_empty(),
             "{name}: every child ended"
@@ -133,9 +140,11 @@ async fn worst_lossy_cases_end_within_tolerance_with_at_most_one_correction() {
              re-measured {:.2}/{:.2}, corrections {corrections}",
             plan.expected_i, plan.expected_tp, m.input_i, m.input_tp
         );
-        // The shown values are the measured ones.
-        assert!((m.input_i - after_lufs).abs() < 0.02, "{name}");
-        assert!((m.input_tp - after_tp).abs() < 0.02, "{name}");
+        if risky {
+            // The shown values are the measured ones.
+            assert!((m.input_i - after_lufs).abs() < 0.02, "{name}");
+            assert!((m.input_tp - after_tp).abs() < 0.02, "{name}");
+        }
         if (m.input_i - plan.expected_i).abs() > 0.5 {
             problems.push(format!(
                 "{name}: {:.2} vs plan {:.2}",

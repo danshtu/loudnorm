@@ -150,7 +150,7 @@ pub enum NormalizationType {
 /// From a measure pass, the `input_*` values describe the source; `input_i`
 /// is the "before" number. From a normalize pass, `output_i` is the "after"
 /// number. Values can be infinite: silence measures `-inf`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Measurement {
     /// Integrated loudness of the input, LUFS.
     pub input_i: f64,
@@ -176,6 +176,44 @@ pub struct Measurement {
     /// From a measure pass: what loudnorm would have done. From
     /// [`Engine::normalize`]: always [`NormalizationType::Linear`] (D-27).
     pub normalization_type: Option<NormalizationType>,
+    /// Decoder errors ffmpeg reported while reading the input, although it
+    /// still exited successfully (a damaged stretch mid-file: the decoder
+    /// skips or conceals it). Counted from stderr lines; 0 for a clean file.
+    pub decode_errors: u32,
+}
+
+/// Counts the lines in an engine's stderr that report a decoder error
+/// while it kept going (see [`Measurement::decode_errors`]).
+///
+/// `decoder_lines` also counts any line logged in a decoder's own context
+/// (`[flac @ 0x...] invalid subframe padding`). Only use it for a pass that
+/// runs no encoder: an encoder of the same name logs there too (FFmpeg's
+/// AAC encoder prints its statistics as `[aac @ 0x...] Qavg: ...`).
+pub fn count_decode_errors(stderr: &str, decoder_lines: bool) -> u32 {
+    const DECODERS: [&str; 9] = [
+        "aac", "alac", "flac", "mp3float", "mp3", "vorbis", "opus", "wmav1", "wmav2",
+    ];
+    let n = stderr
+        .lines()
+        .filter(|l| {
+            let l = l.trim_start();
+            l.contains("[dec:")
+                || l.contains("Error submitting packet to decoder")
+                || l.contains("Decoding error")
+                || l.contains("decode_frame() failed")
+                || l.contains("CRC mismatch")
+                // A decoder's own context, `[flac @ 0x...] invalid subframe`.
+                // (`[mp3 @` alone is also the demuxer, which only warns
+                // about durations; those messages are excluded.)
+                || decoder_lines && DECODERS.iter().any(|d| {
+                    l.strip_prefix('[')
+                        .and_then(|r| r.strip_prefix(d))
+                        .is_some_and(|r| r.starts_with(" @ "))
+                        && !l.contains("Estimating duration")
+                })
+        })
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Safety margin under the true-peak ceiling, dB (D-27).
@@ -349,6 +387,7 @@ mod tests {
             output_i: None,
             output_tp: None,
             normalization_type: None,
+            decode_errors: 0,
         }
     }
 
@@ -430,6 +469,29 @@ mod tests {
         let g = plan_gain(&m(-14.0, -5.0, 3.0), &STREAMING);
         assert!(close(g.gain_db, 0.0));
         assert!(!g.limited_by_peak);
+    }
+
+    #[test]
+    fn decode_errors_are_counted_from_stderr() {
+        let damaged = "\
+[mp3float @ 0x7f92] Header missing
+[aist#0:0/mp3 @ 0x7f92] [dec:mp3float @ 0x7f9] Error submitting packet to decoder: Invalid data
+[flac @ 0x7f1d] decode_frame() failed
+[aac @ 0x7fd9] channel element 2.0 is not allocated
+[in#0/ogg @ 0x7fba] CRC mismatch!
+";
+        assert_eq!(count_decode_errors(damaged, true), 5);
+        assert_eq!(count_decode_errors(damaged, false), 3);
+        let clean = "\
+[mp3 @ 0x1] Estimating duration from bitrate, this may be inaccurate
+[aist#0:0/pcm_s16le @ 0x2] Guessed Channel Layout: stereo
+[Parsed_loudnorm_0 @ 0x3]
+{ \"input_i\" : \"-20.0\" }
+[out#0/null @ 0x4] video:0KiB audio:14812KiB
+";
+        assert_eq!(count_decode_errors(clean, true), 0);
+        let aac_encoder = "[aac @ 0x7f95] Qavg: 0.519  Tr: 0.4%\n";
+        assert_eq!(count_decode_errors(aac_encoder, false), 0);
     }
 
     #[test]

@@ -134,11 +134,11 @@ impl Journal {
     /// was not swept) are kept, so they are not lost before a [`sweep`].
     pub fn open(path: impl Into<PathBuf>) -> Arc<Self> {
         let path = path.into();
-        let state = read(&path).unwrap_or_default();
+        let (state, problems) = read(&path).unwrap_or_default();
         Arc::new(Self {
             path,
             state: Mutex::new(state),
-            last_error: Mutex::new(None),
+            last_error: Mutex::new((!problems.is_empty()).then(|| problems.join("; "))),
         })
     }
 
@@ -153,18 +153,26 @@ impl Journal {
     }
 
     /// Records a temp file before it is created.
-    pub fn add_temp(&self, temp: &Path) {
+    ///
+    /// The path is stored absolute (a relative one is resolved against the
+    /// current directory now, so a later sweep finds the same file). Returns
+    /// `false` if it was already listed: then the entry belongs to someone
+    /// else (a live temp of this run), and the caller must not remove it.
+    pub fn add_temp(&self, temp: &Path) -> bool {
+        let entry = StoredPath::from_path(&absolute(temp));
+        let mut added = false;
         self.update(|s| {
-            let entry = StoredPath::from_path(temp);
             if !s.temp_files.contains(&entry) {
                 s.temp_files.push(entry);
+                added = true;
             }
         });
+        added
     }
 
     /// Forgets a temp file once it has been renamed into place or deleted.
     pub fn remove_temp(&self, temp: &Path) {
-        let entry = StoredPath::from_path(temp);
+        let entry = StoredPath::from_path(&absolute(temp));
         self.update(|s| s.temp_files.retain(|t| *t != entry));
     }
 
@@ -233,13 +241,53 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn read(path: &Path) -> Option<State> {
+/// `path` made absolute against the current directory (unchanged if that
+/// fails or it already is).
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Reads the journal. Each entry is parsed on its own, so one damaged entry
+/// does not discard the others; the damaged ones are described in the
+/// returned problems. `None` if the file is missing, too large or not a JSON
+/// object at all.
+fn read(path: &Path) -> Option<(State, Vec<String>)> {
     let meta = fs::metadata(path).ok()?;
     if meta.len() > MAX_FILE_BYTES {
         return None;
     }
     let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let serde_json::Value::Object(map) = serde_json::from_slice(&bytes).ok()? else {
+        return None;
+    };
+    let mut problems = Vec::new();
+    let mut state = State {
+        version: map
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(VERSION),
+        ..State::default()
+    };
+    let list = |key: &str| -> Vec<serde_json::Value> {
+        match map.get(key) {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        }
+    };
+    for v in list("processes") {
+        match serde_json::from_value::<ProcessEntry>(v.clone()) {
+            Ok(p) => state.processes.push(p),
+            Err(e) => problems.push(format!("journal process entry {v}: {e}")),
+        }
+    }
+    for v in list("temp_files") {
+        match serde_json::from_value::<StoredPath>(v.clone()) {
+            Ok(p) => state.temp_files.push(p),
+            Err(e) => problems.push(format!("journal temp entry {v}: {e}")),
+        }
+    }
+    Some((state, problems))
 }
 
 fn remove_if_exists(path: &Path) -> io::Result<()> {
@@ -281,10 +329,33 @@ pub struct SweepReport {
 
 /// `true` if `path`'s file name looks like a pipeline temp file:
 /// `.<stem>.loudnorm-<id>.partial.<ext>` (see the pipeline module).
+///
+/// Exactly: a leading dot, a non-empty stem, `.loudnorm-`, the job id in
+/// digits with an optional `-<digits>` retry counter, `.partial.`, and a
+/// supported audio extension (any case). The path must be absolute.
 pub fn is_temp_file_name(path: &Path) -> bool {
-    path.file_name()
-        .map(|n| n.to_string_lossy())
-        .is_some_and(|n| n.starts_with('.') && n.contains(".loudnorm-") && n.contains(".partial."))
+    if !path.is_absolute() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let Some((before, ext)) = rest.rsplit_once(".partial.") else {
+        return false;
+    };
+    let ext_ok = crate::pipeline::SUPPORTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str());
+    let Some((stem, id)) = before.rsplit_once(".loudnorm-") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let id_ok = match id.split_once('-') {
+        Some((job, retry)) => digits(job) && digits(retry),
+        None => digits(id),
+    };
+    ext_ok && id_ok && !stem.is_empty()
 }
 
 /// Cleans up after a run that did not exit normally. Call at launch, before
@@ -296,13 +367,14 @@ pub fn is_temp_file_name(path: &Path) -> bool {
 /// removed (there is nothing it could safely tell us).
 pub fn sweep(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
     let mut report = SweepReport::default();
-    let Some(state) = read(path) else {
+    let Some((state, problems)) = read(path) else {
         if let Err(e) = remove_if_exists(path) {
             report.errors.push(format!("{}: {e}", path.display()));
         }
         return report;
     };
 
+    report.errors.extend(problems);
     let bundled = fs::canonicalize(bundled_ffmpeg).unwrap_or_else(|_| bundled_ffmpeg.to_owned());
     for entry in &state.processes {
         match kill_if_bundled(entry.pid, &bundled) {
@@ -461,5 +533,72 @@ mod tests {
         let r = sweep(&path, Path::new("ffmpeg"));
         assert!(r.deleted.is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn temp_name_shape_is_strict() {
+        let dir = std::env::temp_dir();
+        let ok = [
+            ".a.loudnorm-1.partial.wav",
+            ".a b.c.loudnorm-12-3.partial.MP3",
+            ".日本.loudnorm-7.partial.flac",
+        ];
+        for n in ok {
+            assert!(is_temp_file_name(&dir.join(n)), "{n}");
+        }
+        let bad = [
+            "a.loudnorm-1.partial.wav",
+            "..loudnorm-1.partial.wav",
+            ".a.loudnorm-x.partial.wav",
+            ".a.loudnorm-1-.partial.wav",
+            ".a.loudnorm-1.partial.exe",
+            ".a.loudnorm-1.partial.",
+            ".a.loudnorm-1.partial.wav.bak",
+            ".a.partial.wav",
+        ];
+        for n in bad {
+            assert!(!is_temp_file_name(&dir.join(n)), "{n}");
+        }
+        assert!(
+            !is_temp_file_name(Path::new(".a.loudnorm-1.partial.wav")),
+            "relative"
+        );
+    }
+
+    #[test]
+    fn one_bad_entry_does_not_discard_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let good = dir.path().join(".a.loudnorm-1.partial.wav");
+        fs::write(&good, b"x").unwrap();
+        let json = serde_json::json!({
+            "version": 1,
+            "processes": [{"pid": "not a number"}, {"pid": 4_000_000_000u64, "exe": "/x"}],
+            "temp_files": [42, good.to_str().unwrap(), {"raw": "nope"}],
+        });
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let j = Journal::open(&path);
+        assert_eq!(j.temp_files(), std::slice::from_ref(&good));
+        assert!(j.last_error().unwrap().contains("journal"));
+        drop(j);
+        let r = sweep(&path, Path::new("/nonexistent/ffmpeg"));
+        assert_eq!(r.deleted, [good]);
+        assert_eq!(r.errors.len(), 3, "{:?}", r.errors);
+    }
+
+    #[test]
+    fn relative_temp_paths_are_stored_absolute() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let j = Journal::open(&path);
+        assert!(j.add_temp(Path::new(".a.loudnorm-1.partial.wav")));
+        assert!(
+            !j.add_temp(Path::new(".a.loudnorm-1.partial.wav")),
+            "already listed"
+        );
+        let listed = j.temp_files();
+        assert!(listed[0].is_absolute(), "{listed:?}");
+        j.remove_temp(Path::new(".a.loudnorm-1.partial.wav"));
+        assert!(j.temp_files().is_empty());
     }
 }

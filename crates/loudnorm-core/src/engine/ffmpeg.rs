@@ -16,7 +16,8 @@ use super::loudnorm_json;
 use super::progress::Progress;
 use super::{
     Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizationType, NormalizeJob,
-    PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver, probe, process,
+    PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver, count_decode_errors,
+    probe, process,
 };
 
 /// ffprobe output larger than this is refused ([`EngineError::Parse`]).
@@ -369,7 +370,7 @@ fn last_out_time_us(progress: &[u8]) -> Option<i64> {
 /// Turns a finished measure pass into a [`Measurement`].
 fn measure_result(f: Finished) -> Result<Measurement, EngineError> {
     let f = f.check()?;
-    let Ok(m) = loudnorm_json::parse_last(&f.stderr_tail) else {
+    let Ok(mut m) = loudnorm_json::parse_last(&f.stderr_tail) else {
         return Err(f.parse_error("loudnorm JSON"));
     };
     if m.input_i == f64::NEG_INFINITY {
@@ -384,6 +385,7 @@ fn measure_result(f: Finished) -> Result<Measurement, EngineError> {
     if !m.input_i.is_finite() || m.input_tp.is_nan() || m.input_tp == f64::INFINITY {
         return Err(f.parse_error("loudnorm JSON (not a finite loudness)"));
     }
+    m.decode_errors = count_decode_errors(&f.stderr_tail, true);
     Ok(m)
 }
 
@@ -470,7 +472,7 @@ impl Engine for FfmpegEngine {
         }
         let args = normalize_args(job);
         let state = Progress::new(job.duration);
-        run(
+        let f = run(
             &self.ffmpeg,
             &args,
             Stdout::Progress(state, progress.clone()),
@@ -483,6 +485,7 @@ impl Engine for FfmpegEngine {
             output_i: Some(job.gain.expected_i),
             output_tp: Some(job.gain.expected_tp),
             normalization_type: Some(NormalizationType::Linear),
+            decode_errors: count_decode_errors(&f.stderr_tail, false),
             ..job.measured
         })
     }
@@ -534,6 +537,7 @@ mod tests {
             output_i: None,
             output_tp: None,
             normalization_type: None,
+            decode_errors: 0,
         }
     }
 
