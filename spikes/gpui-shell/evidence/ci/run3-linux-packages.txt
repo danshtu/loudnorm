@@ -1,0 +1,21 @@
+## sizes (bytes)
+44084768 target/release/loudnorm-gpui-spike
+343632 target/release/ffmpeg
+16775372 target/packages/loudnorm-gpui-spike_0.1.0_amd64.deb
+16321016 target/packages/loudnorm-gpui-spike_0.1.0_x86_64.AppImage
+## deb info
+ new Debian package, version 2.0.
+ size 16775372 bytes: control archive=574 bytes.
+     312 bytes,    10 lines      control
+     594 bytes,     7 lines      md5sums
+ Package: loudnorm-gpui-spike
+ Version: 0.1.0
+ Architecture: amd64
+ Installed-Size: 43392
+ Maintainer: Loudnorm spike
+ Section: sound
+ Priority: optional
+ Depends: libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1 | libvulkan1
+ Description: Throwaway GPUI spike for Loudnorm (not a release)
+  (none)
+## deb contents

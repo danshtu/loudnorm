@@ -1,0 +1,38 @@
+Date: 2026-11-25 EST
+[18:22:51.959] weston 15.0.1
+               https://wayland.freedesktop.org
+               Bug reports to: https://gitlab.freedesktop.org/wayland/weston/issues/
+               Build: 15.0.1
+[18:22:51.959] Command line: weston --backend=headless --renderer=pixman --socket=noseat --idle-time=0
+[18:22:51.959] OS: Linux, 7.3.4-arch1-2, #1 SMP PREEMPT_DYNAMIC Thu, 12 Nov 2026 20:11:37 +0000, x86_64
+[18:22:51.959] Flight recorder: enabled, scopes subscribed: log
+[18:22:51.959] Starting with no config file.
+[18:22:51.959] Output repaint window is 7 ms maximum.
+[18:22:51.959] Loading module '/usr/lib/libweston-15/headless-backend.so'
+[18:22:51.962] Using Pixman renderer
+[18:22:51.962] Registered plugin API 'weston_windowed_output_api_headless_v2' of size 16
+[18:22:51.962] Color manager: no-op
+                 protocol support: no
+[18:22:51.962] Color representation not supported by renderer
+[18:22:51.962] Output 'headless' attempts EOTF mode SDR and colorimetry mode default.
+[18:22:51.962] Output 'headless' using color profile: stock sRGB color profile
+[18:22:51.962] Output 'headless' enabled with head(s) headless
+[18:22:51.962] Compositor capabilities:
+               arbitrary surface rotation: yes
+               screen capture uses y-flip: no
+               cursor planes: no
+               arbitrary resolutions: no
+               view mask clipping: yes
+               explicit sync: no
+               color operations: no
+               color representation: no
+               presentation clock: CLOCK_MONOTONIC_RAW, id 4
+               presentation clock resolution: 0.000000001 s
+[18:22:51.962] Loading module '/usr/lib/weston/desktop-shell.so'
+[18:22:51.962] launching '/usr/lib/weston/weston-keyboard'
+[18:22:51.963] launching '/usr/lib/weston/weston-desktop-shell'
+could not load cursor 'dnd-copy'
+could not load cursor 'dnd-copy'
+could not load cursor 'dnd-none'
+could not load cursor 'dnd-none'
+[18:23:00.470] caught signal 15

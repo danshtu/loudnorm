@@ -1,0 +1,3 @@
+START version=0.1.0 os=linux arch=x86_64
+STARTUP_FAILED code=2 no display server: neither WAYLAND_DISPLAY nor DISPLAY is set.
+Loudnorm GPUI spike could not start: no display server: neither WAYLAND_DISPLAY nor DISPLAY is set.

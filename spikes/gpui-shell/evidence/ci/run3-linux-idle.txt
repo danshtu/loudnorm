@@ -1,0 +1,1 @@
+idle_cpu_ticks_30s=7 clk_tck=100 rss_kb=175476

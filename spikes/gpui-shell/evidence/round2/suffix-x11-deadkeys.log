@@ -1,0 +1,8 @@
+SETTING suffix="" codepoints=[]
+SETTING suffix="_" codepoints=[U+005F]
+SETTING suffix="_ü" codepoints=[U+005F U+00FC]
+SETTING suffix="_ün" codepoints=[U+005F U+00FC U+006E]
+SETTING suffix="_ünï" codepoints=[U+005F U+00FC U+006E U+00EF]
+SETTING suffix="_ünï " codepoints=[U+005F U+00FC U+006E U+00EF U+0020]
+SETTING suffix="_ünï 日" codepoints=[U+005F U+00FC U+006E U+00EF U+0020 U+65E5]
+SETTING suffix="_ünï 日本" codepoints=[U+005F U+00FC U+006E U+00EF U+0020 U+65E5 U+672C]

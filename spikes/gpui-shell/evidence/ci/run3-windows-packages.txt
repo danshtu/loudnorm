@@ -1,0 +1,10 @@
+## sizes (bytes)
+27013120 loudnorm-gpui-spike.exe
+141824 ffmpeg.exe
+7769864 loudnorm-gpui-spike_0.1.0_x64-setup.exe
+## install dir C:\Users\runneradmin\AppData\Local\Loudnorm GPUI Spike
+141824 ffmpeg.exe
+27013120 loudnorm-gpui-spike.exe
+685200 uninstall.exe
+## display adapters
+Microsoft Hyper-V Video | 10.0.26100.1150

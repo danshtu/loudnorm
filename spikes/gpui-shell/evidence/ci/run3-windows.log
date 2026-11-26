@@ -1,0 +1,9 @@
+START version=0.1.0 os=windows arch=x86_64
+DEMO rows=6 dir="C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\loudnorm-gpui-spike-demo"
+APPEARANCE Light
+FIRST_FRAME_MS=453
+GPU Some(GpuSpecs { is_software_emulated: false, device_name: "Microsoft Basic Render Driver", driver_name: "Unknown Vendor (ID: 0x1414)", driver_info: "10.0.26100.33648" })
+APPEARANCE Light
+ENGINE ok path=C:\Users\runneradmin\AppData\Local\Loudnorm GPUI Spike\ffmpeg.exe version="ffmpeg version 0.0-loudnorm-spike-placeholder (windows x86_64)"
+EXIT after 30s
+exit=0

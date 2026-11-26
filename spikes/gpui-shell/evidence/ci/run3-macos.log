@@ -1,0 +1,12 @@
+START version=0.1.0 os=macos arch=aarch64
+LOG WARN gpui_apple::text_system: skipping duplicate font "System Font Regular Italic Bold Italic" with PostScript name ".SFNS-BoldItalic" in family ".AppleSystemUIFont"
+LOG WARN gpui_apple::text_system: skipping duplicate font "System Font Bold" with PostScript name ".SFNS-Bold" in family ".AppleSystemUIFont"
+DEMO rows=6 dir="/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/loudnorm-gpui-spike-demo"
+LOG WARN gpui::text_system: failed to load font Font { family: "monospace", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: no font found
+APPEARANCE Light
+FIRST_FRAME_MS=910
+GPU None
+APPEARANCE Light
+ENGINE ok path=/Users/runner/work/_temp/Loudnorm GPUI Spike.app/Contents/MacOS/ffmpeg version="ffmpeg version 0.0-loudnorm-spike-placeholder (macos aarch64)"
+EXIT after 30s
+exit=0

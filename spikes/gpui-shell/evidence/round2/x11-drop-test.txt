@@ -1,0 +1,14 @@
+PASS hover seen
+PASS 7 paths delivered
+PASS exact path: tést 音楽 file (1).wav
+PASS exact path: Ünïcödé — 日本語 mix.flac
+PASS exact path: привет мир.ogg
+PASS exact path: space & quote's [x].mp3
+PASS exact path: broken.wav
+PASS exact path: notes.txt
+PASS exact path: a folder
+PASS 5 added, 2 rejected (folder, txt)
+PASS batch finished unfocused
+PASS only broken.wav failed
+PASS notification via GPUI
+PASS Notify on D-Bus

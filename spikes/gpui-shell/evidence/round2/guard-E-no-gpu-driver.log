@@ -1,0 +1,7 @@
+START version=0.1.0 os=linux arch=x86_64
+STARTUP backend=x11 (WAYLAND_DISPLAY not set)
+LOG ERROR gpui_linux::linux::x11::client: Found no xinput mouse pointers.
+LOG WARN gpui::text_system: failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+LOG WARN gpui_component::theme::mono_font: Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+STARTUP_FAILED code=3 could not open a window: Failed to create surface: Failed to create surface for any enabled backend: {}. A GPU driver or a software renderer is                          needed (Linux: Mesa Vulkan or EGL; Windows: any D3D11 adapter, WARP                          included; macOS: Metal).
+Loudnorm GPUI spike could not start: could not open a window: Failed to create surface: Failed to create surface for any enabled backend: {}. A GPU driver or a software renderer is                          needed (Linux: Mesa Vulkan or EGL; Windows: any D3D11 adapter, WARP                          included; macOS: Metal).

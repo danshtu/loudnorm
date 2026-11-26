@@ -1,0 +1,9 @@
+method call time=1795649012.724958 sender=:1.13 -> destination=org.freedesktop.Notifications serial=2 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "Loudnorm GPUI Spike"
+   uint32 0
+   string ""
+   string "Batch finished"
+   string "4 of 5 done, 1 failed"
+   array [
+      string "default"
+      string "default"

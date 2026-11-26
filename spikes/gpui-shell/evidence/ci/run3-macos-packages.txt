@@ -1,0 +1,60 @@
+## sizes (bytes)
+20074528 target/release/loudnorm-gpui-spike
+360256 target/release/ffmpeg
+8000292 target/packages/Loudnorm GPUI Spike_0.1.0_aarch64.dmg
+## bundle
+total 39752
+drwxr-xr-x  4 runner  staff       136 Nov 25 23:27 .
+drwxr-xr-x  6 runner  staff       204 Nov 25 23:27 ..
+-rwxr-xr-x  1 runner  staff    376272 Nov 25 23:27 ffmpeg
+-rwxr-xr-x  1 runner  staff  19975968 Nov 25 23:27 loudnorm-gpui-spike
+## codesign app
+Executable=/Volumes/spike/Loudnorm GPUI Spike.app/Contents/MacOS/loudnorm-gpui-spike
+Identifier=io.github.danshtu.loudnorm.spike
+Format=app bundle with Mach-O thin (arm64)
+CodeDirectory v=20500 size=39137 flags=0x10002(adhoc,runtime) hashes=1216+3 location=embedded
+Signature=adhoc
+Info.plist entries=15
+TeamIdentifier=not set
+Runtime Version=26.5.0
+Sealed Resources version=2 rules=13 files=2
+Internal requirements count=0 size=12
+## codesign ffmpeg
+Executable=/Volumes/spike/Loudnorm GPUI Spike.app/Contents/MacOS/ffmpeg
+Identifier=ffmpeg-55554944d41d93d4c17c31c188a01a0d6d067d3b
+Format=Mach-O thin (arm64)
+CodeDirectory v=20500 size=912 flags=0x10002(adhoc,runtime) hashes=22+2 location=embedded
+Signature=adhoc
+Info.plist=not bound
+TeamIdentifier=not set
+Runtime Version=26.5.0
+Sealed Resources=none
+Internal requirements count=0 size=12
+## verify
+--prepared:/Volumes/spike/Loudnorm GPUI Spike.app/Contents/MacOS/ffmpeg
+--validated:/Volumes/spike/Loudnorm GPUI Spike.app/Contents/MacOS/ffmpeg
+/Volumes/spike/Loudnorm GPUI Spike.app: valid on disk
+/Volumes/spike/Loudnorm GPUI Spike.app: satisfies its Designated Requirement
+## otool
+/Volumes/spike/Loudnorm GPUI Spike.app/Contents/MacOS/loudnorm-gpui-spike:
+	/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 2685.60.104)
+	/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices (compatibility version 1.0.0, current version 1226.0.0)
+	/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices (compatibility version 1.0.0, current version 66.0.0)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5026.5.4)
+	/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo (compatibility version 1.2.0, current version 734.4.0)
+	/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon (compatibility version 2.0.0, current version 170.0.0)
+	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 5026.5.4)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)
+	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
+	/System/Library/Frameworks/UserNotifications.framework/Versions/A/UserNotifications (compatibility version 1.0.0, current version 1.0.0)
+	/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText (compatibility version 1.0.0, current version 877.4.0)
+	/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61901.120.67)
+	/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (compatibility version 64.0.0, current version 1965.5.1)
+	/System/Library/Frameworks/CoreData.framework/Versions/A/CoreData (compatibility version 1.0.0, current version 1526.0.0)
+	/System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage (compatibility version 1.0.1, current version 7.0.0)
+	/System/Library/Frameworks/CloudKit.framework/Versions/A/CloudKit (compatibility version 1.0.0, current version 2360.120.2)
+	/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore (compatibility version 1.2.0, current version 1195.14.4)
+	/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers (compatibility version 1.0.0, current version 709.0.0)
+	/System/Library/Frameworks/Metal.framework/Versions/A/Metal (compatibility version 1.0.0, current version 373.2.0)
+	/usr/lib/libiconv.2.dylib (compatibility version 7.0.0, current version 7.0.0)
+	/System/Library/Frameworks/ColorSync.framework/Versions/A/ColorSync (compatibility version 1.0.0, current version 3813.5.1)
