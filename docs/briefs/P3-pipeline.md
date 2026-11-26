@@ -33,7 +33,7 @@ Read:
    - `pub async fn run(job: FileJob, engine: Arc<dyn Engine>, ctx: &PipelineCtx, cancel: CancellationToken, events: impl FnMut(FileEvent)) -> FileOutcome`
    - `FileJob { id, input: PathBuf, settings: Arc<Settings> }`. The settings are a snapshot taken at drop time (decision 9).
    - `PipelineCtx` holds the output-name reservations (see 4) and the journal.
-   - `FileEvent`: `Checking`, `Measuring`, `Normalizing(f32)`.
+   - `FileEvent`: `Checking`, `Measuring`, `Normalizing(f32)`, `Verifying` (lossy outputs only, D-32).
    - `FileOutcome`: `Done { before_lufs, after_lufs, after_tp, limited_by_peak, output }`, `Failed(Failure)`, `Cancelled`, `Skipped { reason }`, or `EngineBroken(detail)` (the engine is missing or the wrong version, which the app escalates).
    - Also export `pub fn is_supported_input(path) -> bool`, used by P4's drop check (D-05).
      - **Accepted extensions:** wav, wave, aif, aiff, aifc, flac, mp3, m4a, aac, ogg, oga, opus, wma.
@@ -70,7 +70,9 @@ Read:
      When the source bitrate is unknown, use a high default (mp3 320k, aac 256k, vorbis 256k, opus 192k, wma 192k).
    - **Forced lossless (D-06)** means FLAC at the source bit depth. Float or lossy sources become 24-bit FLAC.
    - **Container:** always pass an explicit `-f`: wav, aiff, flac, ipod (for m4a), adts, ogg, opus, asf or mp3.
-   - **Lossy true-peak drift:** the P2 reviewer is measuring how far true peak rises after lossy encoding. If it exceeds D-08's +0.1 dB, add a per-codec headroom to the cap, for example plan with `ceiling − margin` for lossy outputs. Document the numbers and propose a decision-log entry.
+   - **Lossy verify-and-correct (D-32, owner decision):** after encoding a lossy output, measure the encoded temp file with `Engine::measure`. If integrated loudness is more than 0.3 LU from the plan, or the true peak is over the ceiling, correct the gain once (`gain += plan_i − measured_i`, still capped so `measured_tp + delta ≤ ceiling − 0.1`) and re-encode to the same temp file. **Correct at most once.** Report the **measured** after values for lossy outputs; lossless outputs keep the computed values (they are exact). Emit a `Verifying` event during the check so the UI can show it.
+   - **Speed benchmark (the owner's priority):** add `cargo xtask bench-pipeline` (or an `#[ignore]`d test) that times a 1-hour 128 kbps speech-like MP3 and a 1-hour 256 kbps AAC through the full pipeline, with and without verify-and-correct, using the default worker settings. Report wall times and the overhead percentage in your report. If the median overhead is above about 50%, flag it; the lead will take it to the owner.
+   - **Stale gain tags (D-33):** don't copy `REPLAYGAIN_*` or `R128_*_GAIN` tags to the output (for example with `-metadata KEY=` for each such key found by probe, or an equivalent filter). Keep all other metadata.
 6. **Partial files and cleanup (decision 5, D-07):**
    - Write to `.<stem>.loudnorm-<jobid>.partial.<ext>` in the **destination directory**.
    - An RAII guard deletes it on **every** non-success path: error, cancel, a dropped future, or a panic.
@@ -107,6 +109,8 @@ cargo deny check licenses advisories bans sources
 The tests must include:
 - **Output at the target:** for every supported input format, the default settings produce an output that **re-measures** within ±0.5 LU of −14 LUFS, with true peak ≤ −1.0 + 0.1 dBTP. The output is next to the original, the original is byte-for-byte untouched, and the extension and container match.
 - **Quality:** lossy outputs have a bitrate ≥ the source's (ffprobe). Lossless outputs keep the codec, sample format and bit depth. Forced lossless writes FLAC.
+- **Lossy verify-and-correct (D-32):** with the P2 reviewer's worst cases (speech to MP3 128k and 320k, speech to AAC 256k and Opus 128k, pink noise to WMA 128k), the final lossy output re-measures within ±0.5 LU of the plan and its true peak is ≤ ceiling + 0.1 dB. Test that at most one correction happens, and that the shown after values are the measured ones.
+- **Stale tags:** an input carrying `REPLAYGAIN_TRACK_GAIN` and `R128_TRACK_GAIN` produces an output without them, while other tags (title, artist) survive.
 - **`limited_by_peak`:** a quiet, peaky input is reported as limited, and the output re-measures at its plan.
 - **Every §4.4 row** is reachable: Missing (the file is deleted after it was queued), Unreadable (chmod 000 on Unix; 0-byte and truncated files on all OSes), OutputNotWritable (read-only folder), DiskFull (fake engine plus an injected `StorageFull`, and the preflight estimate tested with a fake free-space value), Other (fake engine), and EngineBroken (missing binary). Each one carries the right message, action and detail.
 - **Cancel** during measure and during normalize leaves **no** `*.partial.*` file in the destination, on all three OSes.
