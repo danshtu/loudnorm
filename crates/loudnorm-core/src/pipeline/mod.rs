@@ -17,8 +17,9 @@
 //!    (D-07).
 //! 4. **Verify** lossy outputs (D-32): measure the encoded temp file; if it is
 //!    more than 0.3 LU off the plan or over the ceiling, correct the gain
-//!    once, re-encode and measure again. Lossy "after" values are measured;
-//!    lossless ones are computed (exact for a linear gain).
+//!    once into a second temp file, measure that too, and keep the better
+//!    of the two. Lossy "after" values are measured; lossless ones are
+//!    computed (exact for a linear gain).
 //! 5. **Finalize**: rename the temp file into place (atomically replacing the
 //!    original in overwrite-original mode), re-checking the name conflict in
 //!    case another program created the file meanwhile.
@@ -447,7 +448,26 @@ async fn run_inner(
     normalize(engine, &nj, cancel, events).await?;
 
     let (after_i, after_tp, limited) = if enc.lossy && ctx.verify_lossy {
-        verify_and_correct(engine, &mut nj, &params, cancel, events).await?
+        let second_temp = || {
+            TempOutput::create(
+                &spec.dir,
+                &temp_stem,
+                job.id.0,
+                &enc.ext,
+                ctx.journal.clone(),
+            )
+            .map_err(|e| errors::from_output_io("creating a temp file in", &spec.dir, &e))
+        };
+        verify_and_correct(
+            engine,
+            &mut nj,
+            &mut temp,
+            second_temp,
+            &params,
+            cancel,
+            events,
+        )
+        .await?
     } else {
         (plan.expected_i, plan.expected_tp, plan.limited_by_peak)
     };
@@ -481,7 +501,11 @@ fn check_space(
     enc: &EncodePlan,
     input_len: u64,
 ) -> Result<(), Failure> {
-    let estimate = estimate_bytes(probe, enc, input_len);
+    let mut estimate = estimate_bytes(probe, enc, input_len);
+    if enc.lossy && ctx.verify_lossy {
+        // A correction (D-32) briefly needs a second copy.
+        estimate = estimate.saturating_mul(2);
+    }
     let needed = space_needed(estimate);
     // If the free space cannot be read, go ahead: a real shortage still
     // shows up as a write error.
@@ -544,11 +568,31 @@ fn corrected_plan(m: &Measurement, plan: &GainPlan, params: &LoudnormParams) -> 
     }
 }
 
-/// D-32: measure the encoded output; correct at most once. Returns the
-/// measured loudness, true peak and whether the peak limited the gain.
+/// How far a measured lossy output is from what we want, for picking the
+/// better of two encodes: any true peak over the ceiling is worse than any
+/// loudness error; among those under it, the smaller loudness error wins.
+fn miss(m: &Measurement, target_i: f64, params: &LoudnormParams) -> (bool, f64) {
+    if m.input_tp > params.tp {
+        (true, m.input_tp)
+    } else {
+        (false, (m.input_i - target_i).abs())
+    }
+}
+
+/// D-32: measure the encoded output and correct at most once. Returns the
+/// measured loudness and true peak of the kept file, and whether the peak
+/// limited its gain.
+///
+/// The correction is encoded to a second temp file and measured too, and the
+/// better of the two encodes is kept (by [`miss`]). A lossy codec moves the
+/// true peak differently on every encode, so a correction can land further
+/// off than the encode it corrects; keeping the better one means correcting
+/// never makes a file worse.
 async fn verify_and_correct(
     engine: &dyn Engine,
     nj: &mut NormalizeJob,
+    temp: &mut TempOutput,
+    second_temp: impl FnOnce() -> Result<TempOutput, Failure>,
     params: &LoudnormParams,
     cancel: &CancellationToken,
     events: &mut impl FnMut(FileEvent),
@@ -556,7 +600,7 @@ async fn verify_and_correct(
     let input = nj.input.clone();
     events(FileEvent::Verifying);
     let first = engine
-        .measure(&nj.output, params, cancel)
+        .measure(temp.path(), params, cancel)
         .await
         .map_err(|e| engine_err(Step::Verify, &input, e))?;
     let plan = nj.gain;
@@ -564,14 +608,26 @@ async fn verify_and_correct(
         return Ok((first.input_i, first.input_tp, plan.limited_by_peak));
     }
     cancelled(cancel)?;
-    nj.gain = corrected_plan(&first, &plan, params);
-    normalize(engine, nj, cancel, events).await?;
+    let corrected = corrected_plan(&first, &plan, params);
+    let second_file = second_temp()?;
+    let mut cj = nj.clone();
+    cj.gain = corrected;
+    cj.output = second_file.path().to_owned();
+    normalize(engine, &cj, cancel, events).await?;
     events(FileEvent::Verifying);
     let second = engine
-        .measure(&nj.output, params, cancel)
+        .measure(second_file.path(), params, cancel)
         .await
         .map_err(|e| engine_err(Step::Verify, &input, e))?;
-    Ok((second.input_i, second.input_tp, nj.gain.limited_by_peak))
+    let target = plan.expected_i;
+    if miss(&second, target, params) < miss(&first, target, params) {
+        // Keep the correction; the first encode is deleted on drop.
+        *temp = second_file;
+        *nj = cj;
+        Ok((second.input_i, second.input_tp, corrected.limited_by_peak))
+    } else {
+        Ok((first.input_i, first.input_tp, plan.limited_by_peak))
+    }
 }
 
 /// Gives the replacement the original's permissions (best effort, Unix).

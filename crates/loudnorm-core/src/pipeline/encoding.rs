@@ -79,6 +79,24 @@ impl Lossy {
         }
     }
 
+    /// The lowest bitrate we re-encode at, kbit/s: 96 per channel (80 for
+    /// WMA), at most 192 (160 for WMA).
+    ///
+    /// Re-encoding a lossy file at its own bitrate adds a second generation
+    /// of coding noise, so the copy is lower quality than the original even
+    /// at "the same" bitrate. On peaky material that noise also moves the
+    /// true peak by up to ±2 dB from encode to encode (P3 measured this on
+    /// 128 kbit/s MP3 and 96 kbit/s Opus), which no single gain correction
+    /// can follow (D-32). From these floors up, the same material stays
+    /// within ±0.3 LU and under the ceiling, usually with no correction.
+    fn floor_kbps(self, channels: u32) -> u32 {
+        let ch = channels.max(1);
+        match self {
+            Self::Wma => (80 * ch).min(160),
+            _ => (96 * ch).min(192),
+        }
+    }
+
     /// The encoder's standard steps in kbit/s, ascending, limited to what it
     /// accepts for this sample rate and channel count.
     fn steps(self, sample_rate: u32, channels: u32) -> Vec<u32> {
@@ -122,14 +140,42 @@ impl Lossy {
         }
     }
 
+    /// Headroom over the source bitrate before rounding up, percent.
+    /// FFmpeg's AAC and libvorbis are average-bitrate encoders that land up
+    /// to about 1 % under their target, and an Ogg source's bitrate
+    /// includes container overhead; without headroom a source sitting
+    /// exactly on a step would come out a little under it. MP3 and WMA are
+    /// CBR and need none; Opus is encoded hard-CBR (see [`Lossy::extra_args`]).
+    fn headroom_percent(self) -> u64 {
+        match self {
+            Self::Mp3 | Self::Wma => 0,
+            Self::Aac | Self::Vorbis | Self::Opus => 2,
+        }
+    }
+
+    /// Encoder options beyond codec and bitrate. libopus defaults to VBR,
+    /// which on easy material spends far fewer bits than asked (P3 measured
+    /// 64 kbit/s for a 96 kbit/s target), so it would come out below the
+    /// source: hard CBR keeps "no lower bitrate" (§4.2).
+    fn extra_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Opus => &["-vbr", "off"],
+            _ => &[],
+        }
+    }
+
     /// The bitrate to encode at, kbit/s.
     fn kbps(self, probe: &Probe) -> u32 {
         let steps = self.steps(probe.sample_rate, probe.channels);
         let top = *steps.last().expect("every codec has steps");
         let wanted = match probe.bit_rate {
-            Some(bps) if bps > 0 => u32::try_from(bps.div_ceil(1000)).unwrap_or(u32::MAX),
+            Some(bps) if bps > 0 => {
+                let with_headroom = bps.saturating_mul(100 + self.headroom_percent()) / 100;
+                u32::try_from(with_headroom.div_ceil(1000)).unwrap_or(u32::MAX)
+            }
             _ => self.default_kbps(),
         };
+        let wanted = wanted.max(self.floor_kbps(probe.channels));
         steps.into_iter().find(|&s| s >= wanted).unwrap_or(top)
     }
 }
@@ -262,7 +308,8 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
 
     if let Some(lossy) = Lossy::from_codec(codec) {
         let kbps = lossy.kbps(probe);
-        let codec_args = os(&["-c:a", lossy.encoder(), "-b:a", &format!("{kbps}k")]);
+        let mut codec_args = os(&["-c:a", lossy.encoder(), "-b:a", &format!("{kbps}k")]);
+        codec_args.extend(os(lossy.extra_args()));
         let (muxer, ext) = match lossy {
             Lossy::Mp3 => ("mp3", keep(Container::Mp3)),
             Lossy::Aac if container == Container::Adts => ("adts", input_ext.to_owned()),
@@ -466,13 +513,14 @@ mod tests {
     #[test]
     fn mp3_rounds_up_to_the_next_cbr_step() {
         let cases = [
-            (128_000, "128k"),
-            (130_424, "160k"),
             (192_000, "192k"),
+            (193_000, "224k"),
             (200_000, "224k"),
             (320_000, "320k"),
             (400_000, "320k"),
-            (31_000, "32k"),
+            // The stereo floor.
+            (128_000, "192k"),
+            (31_000, "192k"),
         ];
         for (src, want) in cases {
             let p = same(&probe("mp3", "mp3", None, Some(src)), "mp3");
@@ -488,23 +536,34 @@ mod tests {
         let mut low = probe("mp3", "mp3", None, Some(150_000));
         low.sample_rate = 22_050;
         assert_eq!(args(&same(&low, "mp3").codec_args)[3], "160k");
+        // Mono floor: 96k.
+        let mut mono = probe("mp3", "mp3", None, Some(64_000));
+        mono.channels = 1;
+        assert_eq!(args(&same(&mono, "mp3").codec_args)[3], "96k");
+        mono.bit_rate = Some(128_000);
+        assert_eq!(args(&same(&mono, "mp3").codec_args)[3], "128k");
     }
 
     #[test]
     fn other_lossy_codecs() {
         let p = same(
-            &probe("aac", "mov,mp4,m4a,3gp,3g2,mj2", None, Some(255_451)),
+            &probe("aac", "mov,mp4,m4a,3gp,3g2,mj2", None, Some(250_000)),
             "m4a",
         );
         assert_eq!(args(&p.codec_args), ["-c:a", "aac", "-b:a", "256k"]);
+        // A source right on a step gets the next one (headroom).
+        let p = same(&probe("aac", "mov,mp4,m4a", None, Some(191_500)), "m4a");
+        assert_eq!(args(&p.codec_args)[3], "224k");
+        let p = same(&probe("aac", "mov,mp4,m4a", None, Some(128_000)), "m4a");
+        assert_eq!(args(&p.codec_args)[3], "192k", "floor");
         assert_eq!(args(&p.container_args), ["-f", "ipod"]);
         assert_eq!(p.ext, "m4a");
         let p = same(&probe("aac", "aac", None, None), "aac");
         assert_eq!(args(&p.codec_args)[3], "256k");
         assert_eq!(args(&p.container_args), ["-f", "adts"]);
 
-        let p = same(&probe("vorbis", "ogg", None, Some(96_000)), "oga");
-        assert_eq!(args(&p.codec_args), ["-c:a", "libvorbis", "-b:a", "96k"]);
+        let p = same(&probe("vorbis", "ogg", None, Some(200_000)), "oga");
+        assert_eq!(args(&p.codec_args), ["-c:a", "libvorbis", "-b:a", "224k"]);
         assert_eq!(args(&p.container_args), ["-f", "ogg"]);
         assert_eq!(p.ext, "oga");
         assert_eq!(
@@ -513,7 +572,12 @@ mod tests {
         );
 
         let p = same(&probe("opus", "ogg", None, Some(119_330)), "opus");
-        assert_eq!(args(&p.codec_args), ["-c:a", "libopus", "-b:a", "128k"]);
+        assert_eq!(
+            args(&p.codec_args),
+            ["-c:a", "libopus", "-b:a", "192k", "-vbr", "off"]
+        );
+        let p = same(&probe("opus", "ogg", None, Some(250_000)), "opus");
+        assert_eq!(args(&p.codec_args)[3], "256k");
         assert_eq!(args(&p.container_args), ["-f", "opus"]);
         let p = same(&probe("opus", "ogg", None, None), "ogg");
         assert_eq!(args(&p.codec_args)[3], "192k");
@@ -525,7 +589,7 @@ mod tests {
 
         for codec in ["wmav1", "wmav2"] {
             let p = same(&probe(codec, "asf", None, Some(128_000)), "wma");
-            assert_eq!(args(&p.codec_args), ["-c:a", "wmav2", "-b:a", "128k"]);
+            assert_eq!(args(&p.codec_args), ["-c:a", "wmav2", "-b:a", "160k"]);
             assert_eq!(args(&p.container_args), ["-f", "asf"]);
         }
         assert_eq!(
@@ -539,10 +603,10 @@ mod tests {
         for codec in ["mp3", "aac", "vorbis", "opus", "wmav2"] {
             let l = Lossy::from_codec(codec).unwrap();
             for kbps in (8..=320).step_by(7) {
-                let p = probe(codec, "x", None, Some(u64::from(kbps) * 1000 + 1));
+                let p = probe(codec, "x", None, Some(u64::from(kbps) * 1000));
                 let got = l.kbps(&p);
                 let top = *l.steps(44_100, 2).last().unwrap();
-                assert!(got > kbps || got == top, "{codec} {kbps} -> {got}");
+                assert!(got >= kbps || got == top, "{codec} {kbps} -> {got}");
             }
         }
     }
@@ -670,9 +734,9 @@ mod tests {
 
     #[test]
     fn size_estimates() {
-        let mp3 = probe("mp3", "mp3", None, Some(128_000));
+        let mp3 = probe("mp3", "mp3", None, Some(256_000));
         let p = same(&mp3, "mp3");
-        assert_eq!(estimate_bytes(&mp3, &p, 0), 128_000 / 8 * 60);
+        assert_eq!(estimate_bytes(&mp3, &p, 0), 256_000 / 8 * 60);
         let wav = probe("pcm_s24le", "wav", Some(24), None);
         let p = same(&wav, "wav");
         assert_eq!(estimate_bytes(&wav, &p, 0), 44_100 * 2 * 3 * 60);
