@@ -6,8 +6,10 @@
 //! cargo nextest run -p loudnorm-core --test pipeline_bench --run-ignored only --no-capture
 //! ```
 //!
-//! It times a one-hour speech-like 128 kbit/s MP3 and a one-hour 256 kbit/s
-//! AAC through the full pipeline with verify-and-correct on and off,
+//! It times a one-hour speech-like 128 kbit/s MP3, a one-hour 256 kbit/s
+//! AAC (both peak-limited, so D-34 verifies them) and a one-hour 256 kbit/s
+//! "typical music" MP3 (a loud master turned down, which D-34 does not
+//! verify) through the full pipeline with verify-and-correct on and off,
 //! `LOUDNORM_BENCH_REPS` times each (default 3, alternating on/off), one file
 //! at a time and then both at once (the default worker count is two or more
 //! on any machine with four or more cores, decision 4). It prints the median
@@ -90,6 +92,30 @@ async fn bench_lossy_verify_overhead() {
         &["-c:a", "aac", "-b:a", "256k"],
     );
     std::fs::remove_file(&wav).unwrap();
+    // "Typical music" (D-34): a loud master (about -10.7 LUFS, peaks near
+    // -0.3 dBTP) that is turned down, so its planned peak is far under the
+    // ceiling and verification is skipped.
+    let music = dir.path().join("music-1h-256k.mp3");
+    let st = Command::new(engine.ffmpeg())
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg(format!(
+            "anoisesrc=color=pink:sample_rate=44100:amplitude=0.5:seed=11:duration={SECS}"
+        ))
+        .args(["-af", "volume=10dB,aformat=channel_layouts=stereo"])
+        .args(["-c:a", "libmp3lame", "-b:a", "256k"])
+        .arg(&music)
+        .status()
+        .unwrap();
+    assert!(st.success());
     let engine: Arc<dyn Engine> = Arc::new(FfmpegEngine::new(engine.ffmpeg(), engine.ffprobe()));
 
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -97,7 +123,7 @@ async fn bench_lossy_verify_overhead() {
     eprintln!("cores {cores}, default workers {workers}, {reps} reps");
 
     let mut rows = Vec::new();
-    for input in [&mp3, &aac] {
+    for input in [&mp3, &aac, &music] {
         let (mut on, mut off) = (Vec::new(), Vec::new());
         for rep in 0..reps {
             // Alternate the order so caching and thermal drift even out.
@@ -109,15 +135,18 @@ async fn bench_lossy_verify_overhead() {
             for verify in order {
                 let (t, o) = time_one(engine.clone(), input, verify, &out_dir).await;
                 let FileOutcome::Done {
+                    before_lufs,
                     after_lufs,
                     after_tp,
+                    after_is_estimate,
                     ..
                 } = o
                 else {
                     panic!("{o:?}")
                 };
                 eprintln!(
-                    "{} verify={verify}: {:.1} s (after {after_lufs:.2} LUFS / {after_tp:.2} dBTP)",
+                    "{} verify={verify}: {:.1} s (before {before_lufs:.2}, after {after_lufs:.2} \
+                     LUFS / {after_tp:.2} dBTP, estimate {after_is_estimate})",
                     name(input),
                     t.as_secs_f64()
                 );

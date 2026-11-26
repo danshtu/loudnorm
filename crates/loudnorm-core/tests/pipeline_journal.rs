@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{fixtures, ok, pipe, procs};
-use loudnorm_core::engine::FfmpegEngine;
+use loudnorm_core::engine::{EngineError, FfmpegEngine};
 use loudnorm_core::journal::{self, Journal};
 use loudnorm_core::pipeline::{self, PipelineCtx};
 use loudnorm_core::settings::Settings;
@@ -20,6 +20,56 @@ use tokio_util::sync::CancellationToken;
 
 const INPUT_ENV: &str = "LOUDNORM_TEST_JOURNAL_APP_INPUT";
 const JOURNAL_ENV: &str = "LOUDNORM_TEST_JOURNAL_APP_JOURNAL";
+const CORRECT_ENV: &str = "LOUDNORM_TEST_JOURNAL_APP_CORRECT";
+
+/// The real engine, except that the measurements are steered so the
+/// pipeline always verifies and then corrects (D-32): a real second encode
+/// runs while the first temp file still exists.
+struct ForceCorrection {
+    inner: FfmpegEngine,
+    measures: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl loudnorm_core::engine::Engine for ForceCorrection {
+    async fn probe(&self, input: &Path) -> Result<loudnorm_core::engine::Probe, EngineError> {
+        self.inner.probe(input).await
+    }
+
+    async fn measure(
+        &self,
+        input: &Path,
+        p: &loudnorm_core::engine::LoudnormParams,
+        cancel: &CancellationToken,
+    ) -> Result<loudnorm_core::engine::Measurement, EngineError> {
+        let n = self
+            .measures
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut m = self.inner.measure(input, p, cancel).await?;
+        if n == 0 {
+            // Planned peak −1.5 dBTP: inside the verify window (D-34).
+            m.input_tp = m.input_i - p.i + p.tp - 0.5;
+        } else {
+            // The encode "measures" 2 LU quiet: one correction is due.
+            m.input_i = p.i - 2.0;
+            m.input_tp = p.tp - 4.0;
+        }
+        Ok(m)
+    }
+
+    async fn normalize(
+        &self,
+        job: &loudnorm_core::engine::NormalizeJob,
+        progress: &tokio::sync::mpsc::Sender<f32>,
+        cancel: &CancellationToken,
+    ) -> Result<loudnorm_core::engine::Measurement, EngineError> {
+        self.inner.normalize(job, progress, cancel).await
+    }
+
+    async fn self_check(&self) -> Result<loudnorm_core::engine::EngineInfo, EngineError> {
+        self.inner.self_check().await
+    }
+}
 
 /// Not a real test: the fake app's entry point. Does nothing unless the
 /// environment variables are set.
@@ -32,7 +82,16 @@ fn fake_app() {
     };
     let (ffmpeg, ffprobe) = common::engine_paths().expect("engine");
     let journal = Journal::open(PathBuf::from(journal_path));
-    let engine = Arc::new(FfmpegEngine::new(ffmpeg, ffprobe).with_spawn_observer(journal.clone()));
+    let real = FfmpegEngine::new(ffmpeg, ffprobe).with_spawn_observer(journal.clone());
+    let engine: Arc<dyn loudnorm_core::engine::Engine> = if std::env::var_os(CORRECT_ENV).is_some()
+    {
+        Arc::new(ForceCorrection {
+            inner: real,
+            measures: Default::default(),
+        })
+    } else {
+        Arc::new(real)
+    };
     let ctx = PipelineCtx::new(journal);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -183,4 +242,72 @@ fn sweep_kills_listed_bundled_ffmpeg_only() {
     assert_eq!(report.ignored_pids, [std::process::id()]);
     assert!(!out.exists());
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+/// The review's journal bug: during a correction the first encode's temp
+/// file must stay journaled. Kill the app during the corrected encode; the
+/// sweep must remove both temp files.
+#[test]
+fn sweep_after_a_force_quit_during_a_correction() {
+    let Some((ffmpeg, _)) = common::engine_paths() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let journal_path = data.path().join(journal::FILE_NAME);
+    let tone = dir.path().join("tone.flac");
+    ok(fixtures::long_tone(&ffmpeg, &tone, 11.0 * 60.0));
+    let input = dir.path().join("long.mp3");
+    let st = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"])
+        .arg(&tone)
+        .args(["-c:a", "libmp3lame", "-b:a", "128k"])
+        .arg(&input)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    std::fs::remove_file(&tone).unwrap();
+
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["fake_app", "--exact", "--nocapture", "--test-threads=1"])
+        .env(INPUT_ENV, &input)
+        .env(JOURNAL_ENV, &journal_path)
+        .env(CORRECT_ENV, "1")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // Wait for the corrected encode: two temp files listed and on disk.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let temps = loop {
+        let t = Journal::open(&journal_path).temp_files();
+        if t.len() == 2 && t.iter().all(|p| p.is_file()) {
+            break t;
+        }
+        if Instant::now() > deadline {
+            let _ = app.kill();
+            panic!("the fake app never reached the correction");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    app.kill().unwrap();
+    app.wait().unwrap();
+    assert!(temps.iter().all(|t| t.exists()), "the force-quit left both");
+
+    let report = journal::sweep(&journal_path, &ffmpeg);
+    eprintln!("sweep: {report:?}");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let mut deleted = report.deleted.clone();
+    deleted.sort();
+    let mut want = temps.clone();
+    want.sort();
+    assert_eq!(deleted, want);
+    for pid in report.killed.iter().chain(&report.ignored_pids) {
+        assert!(
+            procs::wait_gone(*pid, Duration::from_secs(5)).is_some(),
+            "ffmpeg {pid} outlived the sweep"
+        );
+    }
+    assert!(pipe::partials(dir.path()).is_empty());
+    assert!(input.is_file());
 }

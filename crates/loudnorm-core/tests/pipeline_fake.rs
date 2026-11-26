@@ -541,3 +541,258 @@ async fn a_dropped_future_cleans_up() {
     no_leftovers(dir.path());
     assert!(journal.temp_files().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Review round: inputs are never harmed, no work before a skip, late cancel.
+
+fn with(f: impl FnOnce(&mut Settings)) -> Settings {
+    let mut s = Settings::default();
+    f(&mut s);
+    s
+}
+
+#[tokio::test]
+async fn overwrite_original_refuses_an_input_that_changed_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = input(dir.path(), "a.wav");
+    let w = wav.clone();
+    // The user saves a newer version while the file is being normalized.
+    let engine = FakeEngine::ok(fake::wav_probe()).with_normalize(move |_, _| {
+        fs::write(&w, b"the user's newer version, longer than before").unwrap();
+        Ok(())
+    });
+    let settings = with(|s| s.naming = loudnorm_core::settings::Naming::OverwriteOriginal);
+    let (o, _) = pipe::run(
+        Arc::new(engine),
+        &PipelineCtx::without_journal(),
+        &wav,
+        settings,
+    )
+    .await;
+    let f = failed(&o);
+    assert_eq!(f.kind, FailureKind::Other);
+    assert!(
+        f.detail
+            .contains("the file changed while it was being processed"),
+        "{}",
+        f.detail
+    );
+    assert_eq!(
+        fs::read(&wav).unwrap(),
+        b"the user's newer version, longer than before"
+    );
+    no_leftovers(dir.path());
+}
+
+#[tokio::test]
+async fn decode_errors_block_overwrite_original_and_warn_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = input(dir.path(), "a.wav");
+    let before = fs::read(&wav).unwrap();
+    let damaged = || {
+        FakeEngine::ok(fake::wav_probe()).with_measure(|_, _| {
+            Ok(loudnorm_core::engine::Measurement {
+                decode_errors: 2,
+                ..fake::measurement(-20.0, -10.0)
+            })
+        })
+    };
+    let ow = with(|s| s.naming = loudnorm_core::settings::Naming::OverwriteOriginal);
+    let ctx = PipelineCtx::without_journal();
+    let (o, _) = pipe::run(Arc::new(damaged()), &ctx, &wav, ow).await;
+    let f = failed(&o);
+    assert_eq!(f.kind, FailureKind::Unreadable);
+    assert!(f.detail.contains("left unchanged"), "{}", f.detail);
+    assert_eq!(
+        fs::read(&wav).unwrap(),
+        before,
+        "the only copy is untouched"
+    );
+    no_leftovers(dir.path());
+
+    let (o, _) = pipe::run(Arc::new(damaged()), &ctx, &wav, Settings::default()).await;
+    let FileOutcome::Done { warnings, .. } = o else {
+        panic!("{o:?}")
+    };
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("2 damaged"), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn a_skip_does_no_expensive_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = input(dir.path(), "a.wav");
+    fs::write(dir.path().join("a_normalized.wav"), b"existing").unwrap();
+    let engine = Arc::new(FakeEngine::ok(fake::wav_probe()));
+    let settings = with(|s| s.on_conflict = loudnorm_core::settings::Conflict::Skip);
+    let (o, events) = pipe::run(
+        engine.clone(),
+        &PipelineCtx::without_journal(),
+        &wav,
+        settings,
+    )
+    .await;
+    assert!(matches!(o, FileOutcome::Skipped { .. }), "{o:?}");
+    assert_eq!(engine.measures.load(Ordering::SeqCst), 0);
+    assert_eq!(engine.normalizes.load(Ordering::SeqCst), 0);
+    assert_eq!(events, [FileEvent::Checking]);
+}
+
+#[tokio::test]
+async fn a_folder_at_the_output_name_is_found_before_processing() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = input(dir.path(), "a.wav");
+    fs::create_dir(dir.path().join("a_normalized.wav")).unwrap();
+    let engine = Arc::new(FakeEngine::ok(fake::wav_probe()));
+    let settings = with(|s| s.on_conflict = loudnorm_core::settings::Conflict::Overwrite);
+    let (o, _) = pipe::run(
+        engine.clone(),
+        &PipelineCtx::without_journal(),
+        &wav,
+        settings,
+    )
+    .await;
+    let f = failed(&o);
+    assert_eq!(f.kind, FailureKind::OutputNotWritable);
+    assert!(f.detail.contains("folder"), "{}", f.detail);
+    assert_eq!(engine.measures.load(Ordering::SeqCst), 0);
+    assert!(dir.path().join("a_normalized.wav").is_dir());
+}
+
+#[tokio::test]
+async fn cancel_between_verify_and_finalize_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mp3 = input(dir.path(), "a.mp3");
+    let cancel = CancellationToken::new();
+    let c = cancel.clone();
+    // The verify pass is the last engine call; cancel arrives as it ends.
+    let engine = lossy_engine(move |_| {
+        c.cancel();
+        fake::measurement(-14.0, -1.6)
+    });
+    let o = pipeline::run(
+        pipe::job(&mp3, Settings::default()),
+        Arc::new(engine),
+        &PipelineCtx::without_journal(),
+        cancel,
+        |_| {},
+    )
+    .await;
+    assert_eq!(o, FileOutcome::Cancelled);
+    no_leftovers(dir.path());
+    assert!(!dir.path().join("a_normalized.mp3").exists());
+}
+
+#[tokio::test]
+async fn outputs_never_overwrite_inputs_or_earlier_outputs_of_the_batch() {
+    use loudnorm_core::settings::{Conflict, OutputFormat};
+    let dir = tempfile::tempdir().unwrap();
+    let a = input(dir.path(), "a.wav");
+    let a_norm = input(dir.path(), "a_normalized.wav");
+    let ctx = PipelineCtx::without_journal();
+    // Dropped together: `a_normalized.wav` is an input, so `a.wav`'s output
+    // goes to `(2)` even under "overwrite".
+    ctx.protect_inputs([&a, &a_norm]);
+    let overwrite = with(|s| s.on_conflict = Conflict::Overwrite);
+    let engine = || Arc::new(FakeEngine::ok(fake::wav_probe()));
+    let (o, _) = pipe::run(engine(), &ctx, &a, overwrite.clone()).await;
+    assert_eq!(
+        pipe::done_output(&o),
+        dir.path().join("a_normalized (2).wav")
+    );
+    assert_eq!(
+        fs::read(&a_norm).unwrap(),
+        b"not really audio, the fake engine does not care"
+    );
+
+    // Two inputs that map to one output name, one after the other in the
+    // same batch: the second gets `(2)` instead of overwriting the first.
+    let a_mp3 = input(dir.path(), "a.mp3");
+    let lossless = with(|s| {
+        s.on_conflict = Conflict::Overwrite;
+        s.output_format = OutputFormat::Lossless;
+    });
+    let (o1, _) = pipe::run(engine(), &ctx, &a, lossless.clone()).await;
+    let (o2, _) = pipe::run(engine(), &ctx, &a_mp3, lossless.clone()).await;
+    assert_eq!(pipe::done_output(&o1), dir.path().join("a_normalized.flac"));
+    assert_eq!(
+        pipe::done_output(&o2),
+        dir.path().join("a_normalized (2).flac")
+    );
+
+    // A new batch may overwrite it again.
+    ctx.release_batch();
+    let (o3, _) = pipe::run(engine(), &ctx, &a_mp3, lossless).await;
+    assert_eq!(pipe::done_output(&o3), dir.path().join("a_normalized.flac"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_input_is_never_overwritten_through_the_output_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = input(dir.path(), "x_normalized.wav");
+    let link = dir.path().join("x.wav");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let settings = with(|s| s.on_conflict = loudnorm_core::settings::Conflict::Overwrite);
+    let (o, _) = pipe::run(
+        Arc::new(FakeEngine::ok(fake::wav_probe())),
+        &PipelineCtx::without_journal(),
+        &link,
+        settings,
+    )
+    .await;
+    assert_eq!(
+        pipe::done_output(&o),
+        dir.path().join("x_normalized (2).wav")
+    );
+    assert_eq!(
+        fs::read(&real).unwrap(),
+        b"not really audio, the fake engine does not care"
+    );
+}
+
+#[tokio::test]
+async fn an_unrisky_lossy_output_is_an_unverified_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mp3 = input(dir.path(), "a.mp3");
+    // −20 / −12: +6 dB puts the peak at −6 dBTP, far from the ceiling.
+    let engine = Arc::new(
+        FakeEngine::ok(fake::mp3_probe()).with_measure(|_, _| Ok(fake::measurement(-20.0, -12.0))),
+    );
+    let (o, events) = pipe::run(
+        engine.clone(),
+        &PipelineCtx::without_journal(),
+        &mp3,
+        Settings::default(),
+    )
+    .await;
+    let FileOutcome::Done {
+        after_lufs,
+        after_tp,
+        after_is_estimate,
+        ..
+    } = o
+    else {
+        panic!("{o:?}")
+    };
+    assert!(after_is_estimate);
+    assert_eq!((after_lufs, after_tp), (-14.0, -6.0), "computed");
+    assert_eq!(engine.measures.load(Ordering::SeqCst), 1);
+    assert!(!events.contains(&FileEvent::Verifying));
+    // Lossless outputs are never estimates.
+    let wav = input(dir.path(), "b.wav");
+    let (o, _) = pipe::run(
+        Arc::new(FakeEngine::ok(fake::wav_probe())),
+        &PipelineCtx::without_journal(),
+        &wav,
+        Settings::default(),
+    )
+    .await;
+    assert!(matches!(
+        o,
+        FileOutcome::Done {
+            after_is_estimate: false,
+            ..
+        }
+    ));
+}

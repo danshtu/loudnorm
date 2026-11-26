@@ -201,12 +201,12 @@ impl Lossy {
 /// take the lower neighbour; more channels scale the stereo value.
 fn vorbis_max_kbps(sample_rate: u32, channels: u32) -> u32 {
     let (mono, stereo) = match sample_rate {
-        0 => (224, 500),
-        ..11_025 => (40, 80),
-        ..16_000 => (48, 96),
+        1..11_025 => (40, 80),
+        11_025..16_000 => (48, 96),
         16_000 => (96, 192),
-        ..32_000 => (80, 160),
-        ..44_100 => (160, 320),
+        16_001..32_000 => (80, 160),
+        32_000..44_100 => (160, 320),
+        // 0 means unknown: assume a common rate.
         _ => (224, 500),
     };
     match channels {

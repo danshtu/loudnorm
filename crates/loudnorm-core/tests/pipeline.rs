@@ -805,3 +805,79 @@ async fn the_settings_snapshot_is_honoured() {
     let m = pipe::remeasure(&*engine, &output).await;
     assert!((m.input_i - -23.0).abs() <= TOLERANCE_LU, "{}", m.input_i);
 }
+
+/// Item from the P3 review: a codec the engine cannot decode, inside a
+/// supported extension, is "can't read", not "processing failed".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undecodable_codec_is_unreadable() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // A WAV header for MS ADPCM (format 2), which the engine has no decoder
+    // for, followed by silence.
+    let mut fmt = Vec::new();
+    for v in [2u16, 1] {
+        fmt.extend_from_slice(&v.to_le_bytes());
+    }
+    fmt.extend_from_slice(&8000u32.to_le_bytes());
+    fmt.extend_from_slice(&4096u32.to_le_bytes());
+    for v in [256u16, 4, 32] {
+        fmt.extend_from_slice(&v.to_le_bytes());
+    }
+    fmt.extend_from_slice(&[0u8; 32]);
+    let data = vec![0u8; 4000];
+    let mut body = b"WAVEfmt ".to_vec();
+    body.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    body.extend_from_slice(&fmt);
+    body.extend_from_slice(b"data");
+    body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    body.extend_from_slice(&data);
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend_from_slice(&body);
+    let input = dir.path().join("adpcm.wav");
+    fs::write(&input, file).unwrap();
+    let (o, _) = pipe::run(
+        engine,
+        &PipelineCtx::without_journal(),
+        &input,
+        Settings::default(),
+    )
+    .await;
+    let f = assert_failed(&o, FailureKind::Unreadable);
+    assert!(f.detail.contains("no decoder"), "{}", f.detail);
+}
+
+/// A file damaged in the middle: ffmpeg skips the damage and exits 0. The
+/// copy is made with a warning; the original is never replaced by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_stream_damage_warns_and_never_replaces_the_original() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let input = pink(&engine, dir.path(), "damaged.flac", &["-c:a", "flac"]);
+    let mut bytes = fs::read(&input).unwrap();
+    let third = bytes.len() / 3;
+    for (i, b) in bytes[third..third + 4000].iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(97).wrapping_add(13);
+    }
+    fs::write(&input, &bytes).unwrap();
+    let ctx = PipelineCtx::without_journal();
+
+    let (o, _) = pipe::run(engine.clone(), &ctx, &input, Settings::default()).await;
+    let FileOutcome::Done { warnings, .. } = &o else {
+        panic!("{o:?}")
+    };
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+    let ow = Settings {
+        naming: Naming::OverwriteOriginal,
+        ..Settings::default()
+    };
+    let (o, _) = pipe::run(engine, &ctx, &input, ow).await;
+    assert_failed(&o, FailureKind::Unreadable);
+    assert_eq!(
+        fs::read(&input).unwrap(),
+        bytes,
+        "the original is untouched"
+    );
+    assert!(pipe::partials(dir.path()).is_empty());
+}
