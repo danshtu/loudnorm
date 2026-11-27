@@ -19,7 +19,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Merged to `dev`: S (scaffold + CI), P1 (settings), E (pinned FFmpeg 9.1), P2 (engine integration). Next: P3 (pipeline). SP (GPUI spike) awaiting owner checklist.
+Merged to `dev`: S (scaffold + CI), P1 (settings), E (pinned FFmpeg 9.1), P2 (engine integration), P3 (per-file pipeline). Next: P4 (queue). SP (GPUI spike) awaiting owner checklist.
 
 ## Build
 
