@@ -60,14 +60,15 @@ pub const SUPPORTED_EXTENSIONS: [&str; 13] = [
     "wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wma",
 ];
 
-/// The drop-time check (D-05): an existing path that is not a directory,
-/// with a supported extension (any case). Content is checked by [`run`].
+/// The drop-time check (D-05): an existing regular file (symlinks
+/// followed; not a folder, FIFO, socket or device), with a supported
+/// extension (any case). Content is checked by [`run`].
 pub fn is_supported_input(path: &Path) -> bool {
     let ext_ok = path
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|e| SUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
-    ext_ok && fs::metadata(path).is_ok_and(|m| !m.is_dir())
+    ext_ok && fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// Identifies one job. Also part of the temp file name.
@@ -298,6 +299,14 @@ fn check_input(input: &Path) -> Result<fs::Metadata, Failure> {
         return Err(Failure::new(
             FailureKind::Unreadable,
             format!("{} is a folder", input.display()),
+        ));
+    }
+    // Checked before opening: opening a FIFO blocks until someone writes
+    // to it, which would hang the worker.
+    if !meta.is_file() {
+        return Err(Failure::new(
+            FailureKind::Unreadable,
+            format!("{} is not a regular file", input.display()),
         ));
     }
     fs::File::open(input).map_err(|e| {
