@@ -150,7 +150,8 @@ The test folder held `tést 音楽 file (1).wav`, `Ünïcödé — 日本語 mix
 | Measure | Linux Wayland | Linux X11 | macOS (CI) | Windows (CI) |
 |---|---|---|---|---|
 | Idle CPU, empty window, 30 s | **0.03 %** (nested weston, local) | **0.4 %** local (Xvfb), **0.2 %** CI | not measured (owner: step 14) | not measured (owner: step 14) |
-| CPU while the Measuring spinner animates, 30 s | 64 % of one core* (local, nested weston) | **18.7 %*** (local, Xvfb) | owner | owner |
+| CPU, Measuring row on screen, spinner (`SPIKE_REDUCED_MOTION=0`) → **reduced motion** (default without a GPU), 20 s | 65 %* → **0.0 %** (local, nested weston) | 18.3 %* → **0.3 %** (local, Xvfb) | owner | owner |
+| CPU, 6-file batch running, smooth → **reduced motion**, 9 s | 61 %* → **15 %** | 17.4 %* → **5.7 %** | owner | owner |
 | RSS, idle | 183 MB* | 160 MB* local; 176 MB* CI | — | — |
 | Cold start: process start → first frame | 87–94 ms, 5 runs (local) | 85–87 ms, 5 runs (local); 105–127 ms, 5 runs (CI) | 208–238 ms, **3 runs** (the first launch on a fresh runner: 1507 ms) | 103–132 ms, **3 runs** (first launch: 1076 ms) |
 | Wall time, process start → exit after first frame (includes teardown) | 124–131 ms | 119–123 ms local; 149–174 ms CI | 289–342 ms | 169–332 ms |
@@ -161,9 +162,25 @@ The test folder held `tést 音楽 file (1).wav`, `Ünïcödé — 日本語 mix
 
 Run-1 numbers, except where noted. Run 3 ([link](https://github.com/danshtu/loudnorm/actions/runs/45721134408)) re-measured: Linux X11 idle 7 ticks per 30 s (0.23 %), RSS 175 MB, first frame 139–145 ms (5 runs; a fresh runner's first launch took 2111 ms). Linux Wayland first frame 140 ms. macOS first frame 195–211 ms (3 runs; first launch 910 ms). Windows first frame 136–190 ms (3 runs; first launch 453 ms). Sizes: Linux 44.08 MB binary, `.deb` 16.78 MB, AppImage 16.32 MB; macOS 20.07 MB binary, `.dmg` 8.00 MB (ad-hoc signed again); Windows 27.01 MB exe, installer 7.77 MB.
 
-\* Measured with **software rendering**, which rasterizes on the CPU. An idle window does no work: the queue timer stops when nothing is pending and GPUI draws only on change. While an animation runs, llvmpipe redraws each frame. That costs 19 % of a core on Xvfb, and 64 % under nested weston, which composites in software too. On a real GPU this is small. If no-GPU VMs matter, use a static or low-rate Measuring indicator.
+\* Measured with **software rendering**, which rasterizes on the CPU. An idle window does no work: the queue timer stops when nothing is pending, and GPUI draws only on change.
+- Every animation frame is a full software redraw of the window. In round 1 the spinner alone cost 19 % of a core on Xvfb, and 65 % under nested weston, which also composites in software.
+- **Since 2026-11-26 the app switches to reduced motion when it detects a software renderer** (see the next section), which brings this down to the bold numbers.
+- On a real GPU nothing changes: spinner, smooth progress at 20 updates a second.
 
 Context for size: the build plan expects a Tauri binary of about 5–10 MB, but a Tauri AppImage of 70 MB or more, because it bundles WebKitGTK. GPUI's binary is larger, but its Linux packages are smaller because there is no web engine to bundle.
+
+## Reduced motion without a GPU (2026-11-26, after run 3)
+
+The owner asked for a text indicator instead of the animated spinner when there is no GPU. Implemented in [`src/motion.rs`](src/motion.rs) and `shell.rs`:
+- **Detection** happens at the first frame, from GPUI's renderer info. Reduced motion is on for llvmpipe, lavapipe, softpipe and SwiftShader, or anything GPUI flags as software emulated. It is also on for **Windows WARP** ("Microsoft Basic Render Driver", vendor `0x1414`), which GPUI does *not* flag as software, so the name is checked. `SPIKE_REDUCED_MOTION=1` or `0` overrides the detection.
+- **Row text:**
+  - Measuring: `1/2 · Measuring…` with no spinner, then an elapsed counter (`1/2 · Measuring… 3 s`, `1:05` after a minute), so a long file still visibly moves.
+  - Normalizing: `2/2 · Normalizing 42%` with the progress bar.
+  - The step labels are shown with a GPU too; the spinner stays there.
+- **Redraws:** the queue timer runs every 500 ms instead of 50 ms, and the window redraws only when the visible text changed (a new percentage, a new elapsed second, a state change).
+- **Footer:** "Reduced motion (no GPU)". **Log:** `UI reduced_motion=true (software renderer: …)`.
+- **Verified locally on llvmpipe** (X11 on Xvfb, and Wayland on nested weston): see the §5 numbers, the screenshots, both regression scripts (guard 5/5, X11 drag 14/14), and 6/6 unit tests, including the WARP name.
+- **Not in run 3's packages.** CI did not run after this change: Windows WARP detection is unit-tested only, and macOS and Windows need a new `spike.yml` run.
 
 ## Round-2 changes (reviewer requests)
 
@@ -215,7 +232,7 @@ Context for size: the build plan expects a Tauri binary of about 5–10 MB, but 
 - **Wayland dead keys and input methods:** not verifiable in this harness. Needs the owner's check on GNOME and KDE (step 13).
 - **Portal dependency on Linux:** Reveal-with-selection and the file picker need `xdg-desktop-portal` with `OpenURI` and `FileChooser`. GPUI reports failures only via `log`, so the real app needs a logger.
 - **Client-side decorations:** on GNOME/weston the title bar is gpui-component's, not Adwaita's.
-- **Software-rendering cost while animating:** see §5.
+- **Software-rendering cost while animating:** reduced to 0–15 % of a core by reduced motion (see §5 and the Reduced-motion section). It is still higher on Wayland than on X11.
 - **No cross-checking from one OS:** `cargo check --target` for Windows or macOS fails on Linux in GPUI's build scripts (`llvm-rc`, Metal). Every OS needs its own CI job.
 - **Binary size:** 44 MB stripped (23 MB size-optimized), because the component library brings a lot.
 - **Windows sidecar:** spawn with `CREATE_NO_WINDOW` (done). This applies under either UI choice.
@@ -229,6 +246,7 @@ Context for size: the build plan expects a Tauri binary of about 5–10 MB, but 
 - **macOS and Windows:** drop, Reveal, notification and close prompt.
 - **Linux desktops:** GNOME and KDE, as opposed to weston. X11 under a real window manager.
 - **The 30 s no-frame watchdog** (exit 4) is not exercised by any test.
+- **Reduced motion on Windows and macOS:** no CI run since the change. WARP detection is unit-tested only.
 
 ## Still needs the owner (CHECKLIST.md)
 

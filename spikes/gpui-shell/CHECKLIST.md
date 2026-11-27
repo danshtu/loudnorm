@@ -18,6 +18,8 @@ The spike fakes the processing. No audio is read or written, so any small file w
 
 Use run 3 of `spike.yml`: **https://github.com/danshtu/loudnorm/actions/runs/45721134408** (tag `spike-run-3`). The artifacts there expire on **2026-12-09** (14 days after the run; ask the lead for a re-run if they have expired). On the run page, scroll to "Artifacts" and download:
 
+> **Not yet in these builds:** the reduced-motion mode for machines without a GPU, and the "1/2 · Measuring…" / "2/2 · Normalizing" step text in steps 3, 7 and 14 (added after run 3). Run 3's packages still show a spinner with "Measuring loudness…" and "Normalizing NN%". To test the new behaviour, ask for a new `spike.yml` run first and use its artifacts.
+
 | OS | Artifact (zip) | File inside |
 |---|---|---|
 | macOS (Apple silicon) | `spike-macos` | `packages/Loudnorm GPUI Spike_0.1.0_aarch64.dmg` |
@@ -102,6 +104,7 @@ The window should show:
 - The status line **Target: −14 LUFS · Saving next to originals**.
 - **Engine: ffmpeg version 0.0-loudnorm-spike-placeholder (…)**. This proves the bundled sidecar was found inside the installed app. "Engine: missing" is a **Fail**.
 - **Renderer: …**. Write it down. On a VM without GPU passthrough, Windows shows `Microsoft Basic Render Driver` and Linux shows `llvmpipe`. Both are software renderers, and this answers §1a criterion 3 for your machines.
+- With a software renderer, the footer also says **Reduced motion (no GPU)**, and the log shows `UI reduced_motion=true`. With a real GPU it shows neither.
 
 If the app does not open at all, paste the `STARTUP_FAILED …` line. It names the reason: no display server, no GPU/software renderer, or a Wayland compositor without a seat.
 
@@ -158,8 +161,10 @@ Release the drag from step 5 over the window. Expect:
 
 Watch the rows for about 10 seconds. Two run at a time:
 - **Waiting:** dimmed.
-- **Measuring:** a spinner and "Measuring loudness…".
-- **Normalizing:** a progress bar and a climbing percentage.
+- **Measuring:** "1/2 · Measuring…".
+  - With a GPU there is a spinner next to it.
+  - Without a GPU ("Reduced motion" in the footer) there is no spinner. An elapsed-time counter shows instead, for example "1/2 · Measuring… 3 s".
+- **Normalizing:** a progress bar and "2/2 · Normalizing NN%". Without a GPU it updates about twice a second instead of smoothly; that is intended.
 - **Done:** "Done · −xx.x → −14.x LUFS" and a **Reveal** button.
 - **Failed:** only `broken.wav`. It shows "Failed · Can't read this file", with **Details** and **Retry**. **Details** shows monospace technical text that includes the file's path, and **Hide details** hides it again.
 - **Retry** on the failed row: it goes back to Waiting, then finishes as Done.
@@ -266,12 +271,14 @@ In Settings, the **Name suffix** field is plain text. Its hint shows the resulti
 
 ## 14. Idle cost
 
-Leave the app idle with no rows for 1 minute. Read its CPU usage in Activity Monitor, Task Manager or `top`; expect about 0 %. Then drop files and note the CPU while a "Measuring" spinner turns. It is higher on machines without a GPU.
+Leave the app idle with no rows for 1 minute. Read its CPU usage in Activity Monitor, Task Manager or `top`; expect about 0 %. Then drop files and note the CPU while rows are Measuring or Normalizing.
+- Without a GPU, reduced motion keeps this low: about 6 % of a core on X11 and 15 % on Wayland in the agent's tests.
+- For comparison, you can start the app with `SPIKE_REDUCED_MOTION=0` to get the full spinner and smooth progress.
 
 | | Mac | Windows | Linux Wayland | Linux X11 |
 |---|---|---|---|---|
 | Idle CPU % | | | | |
-| CPU % with the spinner | | | | |
+| CPU % while rows are processing | | | | |
 | Memory | | | | |
 
 ---
