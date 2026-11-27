@@ -776,6 +776,11 @@ fn copy_permissions(from: &Path, to: &Path) {
 
 /// Renames the temp file into place. `Ok(None)` means "skipped": the skip
 /// policy found a file that appeared while this job ran.
+///
+/// The name was picked before the expensive work. If, meanwhile, a later
+/// drop made the picked path a protected input of the batch (D-38), it is
+/// never replaced, under any policy: the next counter name is used instead,
+/// as with rename-with-counter.
 fn finalize(
     ctx: &PipelineCtx,
     spec: &NameSpec,
@@ -783,31 +788,42 @@ fn finalize(
     temp: &mut TempOutput,
 ) -> Result<Option<PathBuf>, Failure> {
     loop {
-        match temp.persist(&picked.path, picked.replace) {
-            Ok(()) => {
+        let persisted = if picked.replace == naming::Replace::Yes && !picked.own_input {
+            ctx.reservations
+                .unless_protected(&picked.path, || temp.persist(&picked.path, picked.replace))
+        } else {
+            // `Replace::No` never replaces an existing file, protected or
+            // not; overwrite-original may replace its own input.
+            Some(temp.persist(&picked.path, picked.replace))
+        };
+        let retry_from = match persisted {
+            Some(Ok(())) => {
                 let path = picked.path.clone();
                 // Claimed until the batch ends, so a later job of the batch
                 // does not overwrite it.
                 picked.keep();
                 return Ok(Some(path));
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            // Became a protected input after the name was picked.
+            None => picked.counter + 1,
+            Some(Err(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
                 // Someone created the file meanwhile: apply the policy again.
                 if spec.conflict == Conflict::Skip {
                     return Ok(None);
                 }
-                picked = match naming::pick(&ctx.reservations, spec, picked.counter + 1) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        return Err(Failure::new(
-                            FailureKind::Other,
-                            format!("no free output name for {}", spec.path(1).display()),
-                        ));
-                    }
-                };
+                picked.counter + 1
             }
-            Err(e) => return Err(errors::from_output_io("saving", &picked.path, &e)),
-        }
+            Some(Err(e)) => return Err(errors::from_output_io("saving", &picked.path, &e)),
+        };
+        picked = match naming::pick(&ctx.reservations, spec, retry_from) {
+            Ok(p) => p,
+            Err(_) => {
+                return Err(Failure::new(
+                    FailureKind::Other,
+                    format!("no free output name for {}", spec.path(1).display()),
+                ));
+            }
+        };
     }
 }
 
