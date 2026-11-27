@@ -2,11 +2,14 @@
 
 Non-blocking findings from reviews, each assigned to a later phase. The lead copies each item into that phase's brief. When an item is done, remove it here and point to the PR that did it.
 
-## P4: queue
-- Call `PipelineCtx::protect_inputs` for every queued input, and `release_batch` when a batch is cleared (D-38). Without this, sequential `a.wav` + `a_normalized.wav` under Overwrite still destroys the second original (P3 review).
-- Single-instance lock, held before `journal::sweep` (P3 review: a second instance's sweep kills the first one's engine children).
+## P5: interface
+- Launch sequence: `instance::acquire` → `InstanceLock::recover` → build the engine `.with_spawn_observer(journal)` → `Queue::with_config(QueueConfig { journal: Some(journal), workers: default_workers() })`. On `InstanceError::Io`, log it and run with `journal: None`. On `AlreadyRunning`, focus the existing window or show a message. Create the queue inside the adapter's tokio runtime, and `close()` it before the runtime ends. (P4)
+- The overwrite-original warning must follow D-35.
+- Use `Settings::sanitized()` in `update_settings` (D-16).
 
 ## P6: hardening
+- Suppress the "batch complete" notification after `EngineBroken` (D-41). `BatchFinished` can still fire right after `EngineBroken` when nothing is waiting. (P4 re-review)
+- Dedupe edge cases: macOS/Windows case-folding treats two distinct files on a case-sensitive volume as duplicates, and on Linux case-insensitive mounts two spellings of one file queue twice. `add` canonicalizes under the state lock, so a hung network mount stalls events. (P4 review)
 - **Overwrite-original is over-cautious on healthy files.** A single decoder error at the end of a file counts as damage. MP3 with trailing zero padding, trailing text or a Lyrics3 tag, and FLAC with trailing zeros or an appended ID3v1 tag, can never be overwritten in place. It fails safe. Tolerate errors confined to the tail. (P3 re-review)
 - **Decode-error detection gaps the engine can't close:** WMA with corrupted middle bytes and MP3 truncated mid-frame report no errors. Document this in the overwrite warning or the help text. (P3 re-review)
 - **Vorbis q10 sources** can come out slightly under the source bitrate, because they exceed libvorbis's bitrate-mode maximum (374k → 371k). Use `-q:a 10` in that case. (P3 re-review)
