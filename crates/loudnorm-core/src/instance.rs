@@ -8,26 +8,47 @@
 //!
 //! ```no_run
 //! # use std::path::Path;
-//! # fn app(data_dir: &Path, bundled_ffmpeg: &Path) {
+//! # use std::sync::Arc;
+//! # use loudnorm_core::engine::{Engine, FfmpegEngine};
+//! # fn app(data_dir: &Path, ffmpeg: &Path, ffprobe: &Path) {
 //! use loudnorm_core::instance::{self, InstanceError};
 //! use loudnorm_core::journal;
+//! use loudnorm_core::queue::{Queue, QueueConfig};
 //!
-//! let lock = match instance::acquire(data_dir) {
-//!     Ok(lock) => lock,
+//! let (lock, journal) = match instance::acquire(data_dir) {
+//!     Ok(lock) => {
+//!         // The only copy: sweep the last run's leftovers, then open
+//!         // this run's journal.
+//!         let (_report, journal) = lock.recover(&data_dir.join(journal::FILE_NAME), ffmpeg);
+//!         (Some(lock), Some(journal))
+//!     }
 //!     // Another copy is running: bring it to the front and exit.
 //!     Err(InstanceError::AlreadyRunning { .. }) => return,
 //!     // The lock cannot be taken at all (for example a read-only data
-//!     // directory): log it, and run without the sweep, which is only
-//!     // safe while holding the lock.
-//!     Err(e @ InstanceError::Io { .. }) => return eprintln!("{e}"),
+//!     // directory). The app must still launch (decision 8): log the
+//!     // error and run without the crash journal and its sweep, which
+//!     // are only safe while holding the lock.
+//!     Err(e @ InstanceError::Io { .. }) => {
+//!         eprintln!("{e}");
+//!         (None, None)
+//!     }
 //! };
-//! // Sweep the last run's leftovers, then open this run's journal.
-//! let (report, journal) = lock.recover(&data_dir.join(journal::FILE_NAME), bundled_ffmpeg);
-//! // ... build the engine with `journal` as its spawn observer and the
-//! // queue with `QueueConfig { journal: Some(journal), .. }`, and keep
-//! // `lock` alive until the app exits.
+//! let mut engine = FfmpegEngine::new(ffmpeg, ffprobe);
+//! if let Some(j) = &journal {
+//!     engine = engine.with_spawn_observer(j.clone());
+//! }
+//! let engine: Arc<dyn Engine> = Arc::new(engine);
+//! let (queue, events) = Queue::with_config(
+//!     engine,
+//!     QueueConfig { journal, ..QueueConfig::default() },
+//! );
+//! // ... keep `lock` alive until the app exits.
+//! # let _ = (lock, queue, events);
 //! # }
 //! ```
+//!
+//! [`journal::sweep`] and [`Journal::open`] take an `&InstanceLock`, so
+//! neither can run without it.
 //!
 //! The operating system releases the lock when the file is closed: when the
 //! [`InstanceLock`] is dropped, and when the process dies in any way,
@@ -72,7 +93,9 @@ pub enum InstanceError {
 /// directory and the file if needed. Never waits: if another process holds
 /// the lock, returns [`InstanceError::AlreadyRunning`] at once.
 ///
-/// Take it before [`journal::sweep`] (or use [`InstanceLock::recover`]).
+/// Hold it for [`InstanceLock::recover`] (or [`journal::sweep`]). On
+/// [`InstanceError::Io`] the app still launches, without a journal (see the
+/// module docs).
 pub fn acquire(app_data_dir: &Path) -> Result<InstanceLock, InstanceError> {
     let path = app_data_dir.join(LOCK_FILE_NAME);
     let io_err = |source| InstanceError::Io {
@@ -114,7 +137,7 @@ impl InstanceLock {
         journal_path: &Path,
         bundled_ffmpeg: &Path,
     ) -> (SweepReport, Arc<Journal>) {
-        let report = journal::sweep(journal_path, bundled_ffmpeg);
-        (report, Journal::open(journal_path))
+        let report = journal::sweep(self, journal_path, bundled_ffmpeg);
+        (report, Journal::open(self, journal_path))
     }
 }
