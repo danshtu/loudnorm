@@ -16,7 +16,8 @@
 //! or [`Event::Skipped`]. A retry starts a new run with a new `Queued`.
 //! Every change of a row's state is followed by an [`Event::Summary`]
 //! (several changes made by one call share one), and [`Event::BatchFinished`]
-//! is sent once each time the queue goes from running jobs to running none.
+//! is sent once each time the queue goes from running jobs to running none
+//! (but not while a broken engine holds waiting rows back).
 //!
 //! # Threads
 //!
@@ -73,8 +74,8 @@ pub fn default_workers() -> usize {
 /// How a [`Queue`] is set up.
 #[derive(Debug, Clone)]
 pub struct QueueConfig {
-    /// Jobs run at once. `0` is treated as 1. Defaults to
-    /// [`default_workers`].
+    /// Jobs run at once, clamped to `1..=MAX_WORKERS` (decision 4 holds
+    /// whatever the caller asks). Defaults to [`default_workers`].
     pub workers: usize,
     /// This run's crash journal (D-07), which lists temp files. Give the
     /// same journal to the engine as its spawn observer so engine PIDs are
@@ -170,7 +171,10 @@ pub enum Event {
         ids: Vec<JobId>,
     },
     /// The engine is missing or broken (§4.4): an app-level error, sent
-    /// once. No new jobs start afterwards; waiting rows stay waiting.
+    /// once. The job that hit it becomes a `Failed` row (kind `Other`).
+    /// No new jobs start afterwards and [`Queue::retry`] is refused;
+    /// waiting rows stay waiting, and no `BatchFinished` is sent while they
+    /// do (running jobs finish or are cancelled by the app).
     EngineBroken {
         detail: String,
     },
@@ -209,6 +213,9 @@ pub enum RejectReason {
     NotAudio,
     /// Nothing at that path, or it cannot be looked at.
     NotFound,
+    /// Exists, but is not a regular file (a FIFO, socket or device):
+    /// opening it could block forever.
+    NotAFile,
     /// The queue is shutting down.
     ShuttingDown,
 }
@@ -220,6 +227,7 @@ impl RejectReason {
             Self::Folder => "Folders can't be added; drop the files inside",
             Self::NotAudio => "Not an audio file",
             Self::NotFound => "File not found",
+            Self::NotAFile => "Not a regular file",
             Self::ShuttingDown => "The app is closing",
         }
     }
@@ -248,6 +256,12 @@ pub struct AddResult {
 ///
 /// Create it inside a tokio runtime: jobs run on that runtime. Dropping the
 /// queue cancels the running jobs (they still clean up and report).
+///
+/// **Close the queue before its runtime ends**: call [`Queue::close`] or
+/// [`Queue::shutdown`] (and let it finish) before shutting the runtime
+/// down. A job the runtime drops before its first poll never reports, and
+/// its row stays `Running`; a job dropped later reports `Cancelled` and its
+/// pipeline guards remove its partial output.
 pub struct Queue {
     inner: Arc<Inner>,
 }
@@ -388,7 +402,7 @@ impl Queue {
         let inner = Inner {
             engine,
             ctx,
-            workers: config.workers.max(1),
+            workers: config.workers.clamp(1, MAX_WORKERS),
             runtime: Handle::current(),
             root: CancellationToken::new(),
             running: watch::Sender::new(0),
@@ -547,18 +561,20 @@ impl Queue {
     }
 
     /// Runs a `Failed` or `Cancelled` row again, with the settings snapshot
-    /// it was dropped with (decision 9). Other rows are left alone.
-    pub fn retry(&self, id: JobId) {
+    /// it was dropped with (decision 9). Returns `true` if the row is
+    /// queued again; `false` (and nothing changes, no event) for other rows,
+    /// a closed queue, or while the engine is broken (it could only wait).
+    pub fn retry(&self, id: JobId) -> bool {
         let inner = &self.inner;
         let mut st = inner.lock();
-        if st.closed {
-            return;
+        if st.closed || st.engine_broken {
+            return false;
         }
         let Some(row) = st.rows.get_mut(&id) else {
-            return;
+            return false;
         };
         if !matches!(row.state, JobState::Failed | JobState::Cancelled) {
-            return;
+            return false;
         }
         row.state = JobState::Waiting;
         row.held = false;
@@ -566,6 +582,7 @@ impl Queue {
         st.pending.push_back(id);
         st.emit(Event::Queued { id, path });
         inner.settle(&mut st);
+        true
     }
 
     /// Removes the Done, Failed, Cancelled and Skipped rows. If no rows are
@@ -639,7 +656,15 @@ impl Inner {
     fn settle(self: &Arc<Self>, st: &mut State) {
         st.emit(Event::Summary(st.summary()));
         self.pump(st);
-        if st.busy && st.running == 0 {
+        // While the engine is broken, rows it holds back are not "finished":
+        // no BatchFinished (so no "batch complete" notification) until they
+        // are cancelled or cleared.
+        let held_by_broken_engine = st.engine_broken
+            && st
+                .rows
+                .values()
+                .any(|r| r.state == JobState::Waiting && !r.held);
+        if st.busy && st.running == 0 && !held_by_broken_engine {
             st.busy = false;
             st.emit(Event::BatchFinished {
                 summary: st.summary(),
@@ -825,6 +850,7 @@ impl Drop for Finish {
 fn reject_reason(path: &Path) -> RejectReason {
     match fs::metadata(path) {
         Ok(m) if m.is_dir() => RejectReason::Folder,
+        Ok(m) if !m.is_file() && has_supported_extension(path) => RejectReason::NotAFile,
         Ok(_) => RejectReason::NotAudio,
         Err(e) if e.kind() == io::ErrorKind::NotFound => RejectReason::NotFound,
         // It exists but cannot be looked at; say what the name says.
