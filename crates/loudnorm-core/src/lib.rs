@@ -5,6 +5,7 @@ pub mod errors;
 pub mod instance;
 pub mod journal;
 pub mod pipeline;
+pub mod queue;
 pub mod settings;
 
 #[cfg(test)]
