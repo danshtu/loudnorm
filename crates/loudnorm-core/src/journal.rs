@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::engine::{SpawnKind, SpawnObserver};
+use crate::instance::InstanceLock;
 
 /// The journal's file name inside the app data directory.
 pub const FILE_NAME: &str = "journal.json";
@@ -132,7 +133,15 @@ pub struct Journal {
 impl Journal {
     /// Opens the journal at `path`. Entries already in it (from a run that
     /// was not swept) are kept, so they are not lost before a [`sweep`].
-    pub fn open(path: impl Into<PathBuf>) -> Arc<Self> {
+    ///
+    /// Needs the [`InstanceLock`]: a journal shared by two running copies
+    /// would let one's sweep harm the other. The app normally uses
+    /// [`InstanceLock::recover`], which sweeps first.
+    pub fn open(_lock: &InstanceLock, path: impl Into<PathBuf>) -> Arc<Self> {
+        Self::open_at(path)
+    }
+
+    pub(crate) fn open_at(path: impl Into<PathBuf>) -> Arc<Self> {
         let path = path.into();
         let (state, problems) = read(&path).unwrap_or_default();
         Arc::new(Self {
@@ -365,7 +374,15 @@ pub fn is_temp_file_name(path: &Path) -> bool {
 /// `bundled_ffmpeg`, then deletes each listed temp file, then removes the
 /// journal. A missing journal is a clean previous run; an unreadable one is
 /// removed (there is nothing it could safely tell us).
-pub fn sweep(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
+///
+/// Needs the [`InstanceLock`], so it can never run while another copy of
+/// the app is using the journal (it would kill that copy's engines). The
+/// app normally uses [`InstanceLock::recover`].
+pub fn sweep(_lock: &InstanceLock, path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
+    sweep_at(path, bundled_ffmpeg)
+}
+
+pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
     let mut report = SweepReport::default();
     let Some((state, problems)) = read(path) else {
         if let Err(e) = remove_if_exists(path) {
@@ -457,12 +474,12 @@ mod tests {
     fn entries_round_trip_and_an_empty_journal_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data").join(FILE_NAME);
-        let j = Journal::open(&path);
+        let j = Journal::open_at(&path);
         let temp = dir.path().join(".a b.loudnorm-1.partial.wav");
         j.add_temp(&temp);
         j.add_process(42, Path::new("/x/ffmpeg"));
         assert!(path.is_file());
-        let again = Journal::open(&path);
+        let again = Journal::open_at(&path);
         assert_eq!(again.temp_files(), std::slice::from_ref(&temp));
         assert_eq!(again.pids(), [42]);
         j.remove_process(42);
@@ -479,8 +496,8 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         let name = std::ffi::OsStr::from_bytes(b".caf\xe9.loudnorm-1.partial.wav");
         let temp = dir.path().join(name);
-        Journal::open(&path).add_temp(&temp);
-        assert_eq!(Journal::open(&path).temp_files(), [temp]);
+        Journal::open_at(&path).add_temp(&temp);
+        assert_eq!(Journal::open_at(&path).temp_files(), [temp]);
     }
 
     #[test]
@@ -493,13 +510,13 @@ mod tests {
         for f in [&listed, &unlisted, &not_temp] {
             fs::write(f, b"x").unwrap();
         }
-        let j = Journal::open(&path);
+        let j = Journal::open_at(&path);
         j.add_temp(&listed);
         j.add_temp(&not_temp);
         j.add_temp(&dir.path().join(".gone.loudnorm-5.partial.wav"));
         drop(j);
 
-        let r = sweep(&path, Path::new("/nonexistent/ffmpeg"));
+        let r = sweep_at(&path, Path::new("/nonexistent/ffmpeg"));
         assert_eq!(r.deleted, std::slice::from_ref(&listed));
         assert!(!listed.exists());
         assert!(unlisted.exists(), "unlisted files are never touched");
@@ -515,11 +532,11 @@ mod tests {
     fn sweep_never_kills_other_programs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        let j = Journal::open(&path);
+        let j = Journal::open_at(&path);
         // This test process is alive but is not the bundled ffmpeg.
         j.add_process(std::process::id(), Path::new("/x/ffmpeg"));
         drop(j);
-        let r = sweep(&path, Path::new("/nonexistent/ffmpeg"));
+        let r = sweep_at(&path, Path::new("/nonexistent/ffmpeg"));
         assert_eq!(r.killed, Vec::<u32>::new());
         assert_eq!(r.ignored_pids, [std::process::id()]);
     }
@@ -528,9 +545,9 @@ mod tests {
     fn corrupt_or_missing_journals_are_harmless() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        assert_eq!(sweep(&path, Path::new("ffmpeg")), SweepReport::default());
+        assert_eq!(sweep_at(&path, Path::new("ffmpeg")), SweepReport::default());
         fs::write(&path, b"{not json").unwrap();
-        let r = sweep(&path, Path::new("ffmpeg"));
+        let r = sweep_at(&path, Path::new("ffmpeg"));
         assert!(r.deleted.is_empty());
         assert!(!path.exists());
     }
@@ -577,11 +594,11 @@ mod tests {
             "temp_files": [42, good.to_str().unwrap(), {"raw": "nope"}],
         });
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let j = Journal::open(&path);
+        let j = Journal::open_at(&path);
         assert_eq!(j.temp_files(), std::slice::from_ref(&good));
         assert!(j.last_error().unwrap().contains("journal"));
         drop(j);
-        let r = sweep(&path, Path::new("/nonexistent/ffmpeg"));
+        let r = sweep_at(&path, Path::new("/nonexistent/ffmpeg"));
         assert_eq!(r.deleted, [good]);
         assert_eq!(r.errors.len(), 3, "{:?}", r.errors);
     }
@@ -590,7 +607,7 @@ mod tests {
     fn relative_temp_paths_are_stored_absolute() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        let j = Journal::open(&path);
+        let j = Journal::open_at(&path);
         assert!(j.add_temp(Path::new(".a.loudnorm-1.partial.wav")));
         assert!(
             !j.add_temp(Path::new(".a.loudnorm-1.partial.wav")),

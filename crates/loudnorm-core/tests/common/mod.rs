@@ -276,3 +276,19 @@ pub mod pipe {
             .unwrap_or_else(|e| panic!("re-measuring {}: {e}", path.display()))
     }
 }
+
+/// An [`InstanceLock`](loudnorm_core::instance::InstanceLock) for tests that
+/// open or sweep a journal directly. Taken once per test process, in its
+/// own temp dir, and held until the process exits.
+pub fn test_lock() -> &'static loudnorm_core::instance::InstanceLock {
+    use std::sync::OnceLock;
+    static LOCK: OnceLock<(tempfile::TempDir, loudnorm_core::instance::InstanceLock)> =
+        OnceLock::new();
+    &LOCK
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let lock = loudnorm_core::instance::acquire(dir.path()).unwrap();
+            (dir, lock)
+        })
+        .1
+}

@@ -81,7 +81,7 @@ fn fake_app() {
         return;
     };
     let (ffmpeg, ffprobe) = common::engine_paths().expect("engine");
-    let journal = Journal::open(PathBuf::from(journal_path));
+    let journal = Journal::open(common::test_lock(), PathBuf::from(journal_path));
     let real = FfmpegEngine::new(ffmpeg, ffprobe).with_spawn_observer(journal.clone());
     let engine: Arc<dyn loudnorm_core::engine::Engine> = if std::env::var_os(CORRECT_ENV).is_some()
     {
@@ -135,7 +135,7 @@ fn sweep_after_a_force_quit_leaves_nothing_behind() {
     // in the journal.
     let deadline = Instant::now() + Duration::from_secs(120);
     let (temp, pid) = loop {
-        let j = Journal::open(&journal_path);
+        let j = Journal::open(common::test_lock(), &journal_path);
         if let (Some(t), Some(&p)) = (j.temp_files().first(), j.pids().first())
             && t.is_file()
         {
@@ -162,7 +162,7 @@ fn sweep_after_a_force_quit_leaves_nothing_behind() {
     app.wait().unwrap();
     assert!(temp.exists(), "the force-quit left its temp file");
 
-    let report = journal::sweep(&journal_path, &ffmpeg);
+    let report = journal::sweep(common::test_lock(), &journal_path, &ffmpeg);
     eprintln!("sweep: {report:?}");
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(report.deleted, std::slice::from_ref(&temp));
@@ -188,7 +188,7 @@ fn sweep_after_a_force_quit_leaves_nothing_behind() {
 
     // The next launch is clean.
     assert_eq!(
-        journal::sweep(&journal_path, &ffmpeg),
+        journal::sweep(common::test_lock(), &journal_path, &ffmpeg),
         journal::SweepReport::default()
     );
 }
@@ -223,7 +223,7 @@ fn sweep_kills_listed_bundled_ffmpeg_only() {
         .spawn()
         .unwrap();
     let pid = orphan.id();
-    let j = Journal::open(&journal_path);
+    let j = Journal::open(common::test_lock(), &journal_path);
     j.add_process(pid, &ffmpeg);
     j.add_temp(&out);
     // This test process is alive too, but is not ffmpeg.
@@ -234,7 +234,7 @@ fn sweep_kills_listed_bundled_ffmpeg_only() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    let report = journal::sweep(&journal_path, &ffmpeg);
+    let report = journal::sweep(common::test_lock(), &journal_path, &ffmpeg);
     eprintln!("sweep: {report:?}");
     let status = orphan.wait().unwrap();
     assert!(!status.success(), "ffmpeg was killed: {status:?}");
@@ -280,7 +280,7 @@ fn sweep_after_a_force_quit_during_a_correction() {
     // Wait for the corrected encode: two temp files listed and on disk.
     let deadline = Instant::now() + Duration::from_secs(180);
     let temps = loop {
-        let t = Journal::open(&journal_path).temp_files();
+        let t = Journal::open(common::test_lock(), &journal_path).temp_files();
         if t.len() == 2 && t.iter().all(|p| p.is_file()) {
             break t;
         }
@@ -294,7 +294,7 @@ fn sweep_after_a_force_quit_during_a_correction() {
     app.wait().unwrap();
     assert!(temps.iter().all(|t| t.exists()), "the force-quit left both");
 
-    let report = journal::sweep(&journal_path, &ffmpeg);
+    let report = journal::sweep(common::test_lock(), &journal_path, &ffmpeg);
     eprintln!("sweep: {report:?}");
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let mut deleted = report.deleted.clone();

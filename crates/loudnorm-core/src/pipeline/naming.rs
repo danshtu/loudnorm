@@ -113,6 +113,23 @@ impl Reservations {
         sets.protected.clear();
     }
 
+    /// Runs `rename` (the final rename of an output onto `path`) unless
+    /// `path` is a protected input, in which case it returns `None` without
+    /// running it. The lock is held during `rename`, so an input protected
+    /// by a concurrent drop is either seen here or protected only after the
+    /// rename (D-38: a job that picked its name before a later drop must
+    /// still not replace that drop's input).
+    pub fn unless_protected<T>(&self, path: &Path, rename: impl FnOnce() -> T) -> Option<T> {
+        let key = key(path);
+        let sets = self.lock();
+        if sets.protected.contains(&key) {
+            return None;
+        }
+        let out = rename();
+        drop(sets);
+        Some(out)
+    }
+
     /// `true` if `path` is claimed by a running or kept job.
     #[cfg(test)]
     fn is_taken(&self, path: &Path) -> bool {
@@ -136,6 +153,9 @@ pub(crate) struct Picked {
     pub replace: Replace,
     /// The counter used, 1 for none (for picking again at finalize time).
     pub counter: u32,
+    /// Overwrite-original replacing its own input: the one case where a
+    /// protected input may be replaced.
+    pub own_input: bool,
     reservation: Reservation,
 }
 
@@ -208,6 +228,7 @@ pub(crate) fn pick(
                 path,
                 replace: Replace::Yes,
                 counter: 1,
+                own_input: true,
                 reservation: r,
             });
         }
@@ -225,6 +246,7 @@ pub(crate) fn pick(
                         path,
                         replace: Replace::No,
                         counter,
+                        own_input: false,
                         reservation: r,
                     }),
                     None => Err(NoPick::Skip(path)),
@@ -241,6 +263,7 @@ pub(crate) fn pick(
                         path,
                         replace: Replace::Yes,
                         counter,
+                        own_input: false,
                         reservation: r,
                     });
                 }
@@ -254,6 +277,7 @@ pub(crate) fn pick(
                         path,
                         replace: Replace::No,
                         counter,
+                        own_input: false,
                         reservation: r,
                     });
                 }
@@ -525,7 +549,7 @@ mod tests {
     fn a_second_temp_keeps_the_first_journaled() {
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let j = Journal::open(data.path().join("journal.json"));
+        let j = Journal::open_at(data.path().join("journal.json"));
         let first =
             TempOutput::create(dir.path(), "x".as_ref(), 7, "mp3", Some(j.clone())).unwrap();
         let second =

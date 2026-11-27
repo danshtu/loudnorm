@@ -430,7 +430,7 @@ async fn temp_files_are_journaled_and_cleaned_on_every_path() {
     let dir = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let journal_path = data.path().join("journal.json");
-    let journal = Journal::open(&journal_path);
+    let journal = Journal::open(common::test_lock(), &journal_path);
     let ctx = PipelineCtx::new(journal.clone());
     let wav = input(dir.path(), "a.wav");
 
@@ -511,7 +511,7 @@ async fn a_dropped_future_cleans_up() {
     let dir = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let wav = input(dir.path(), "a.wav");
-    let journal = Journal::open(data.path().join("journal.json"));
+    let journal = Journal::open(common::test_lock(), data.path().join("journal.json"));
     let ctx = Arc::new(PipelineCtx::new(journal.clone()));
     let engine = Arc::new(FakeEngine::ok(fake::wav_probe()).hanging());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

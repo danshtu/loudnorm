@@ -73,6 +73,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: cargo nextest run --workspace
 
+  # The queue tests (fake engine) and the instance lock under ThreadSanitizer.
+  # Linux only, once per commit (push only). Needs nightly for
+  # -Zsanitizer and -Zbuild-std (std itself must be instrumented); the
+  # nightly is pinned so the job does not break on its own.
+  tsan:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NIGHTLY: nightly-2026-11-26
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tsan
+      - run: >-
+          cargo +$NIGHTLY test -Zbuild-std --target x86_64-unknown-linux-gnu
+          -p loudnorm-core --test queue -- fake:: instance::
+        env:
+          RUSTFLAGS: -Zsanitizer=thread
+          RUSTDOCFLAGS: -Zsanitizer=thread
+          # Any report fails the job.
+          TSAN_OPTIONS: halt_on_error=1
+
   # Once per commit (push only).
   deny:
     if: github.event_name == 'push'
