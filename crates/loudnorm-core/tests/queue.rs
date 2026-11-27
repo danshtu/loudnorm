@@ -226,6 +226,7 @@ mod fake {
         Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizeJob, Probe,
     };
     use loudnorm_core::errors::FailureKind;
+    use loudnorm_core::pipeline::{FileOutcome, PipelineCtx};
     use loudnorm_core::queue::{
         AddResult, Event, JobId, JobState, Queue, QueueConfig, RejectReason, workers_for,
     };
@@ -247,6 +248,8 @@ mod fake {
     struct Tracked {
         fake: FakeEngine,
         delay: Box<DelayFn>,
+        /// Overrides `delay` for normalize calls.
+        normalize_delay: Option<Box<DelayFn>>,
         current: AtomicUsize,
         peak: AtomicUsize,
         calls: AtomicUsize,
@@ -270,11 +273,19 @@ mod fake {
                 peak: AtomicUsize::new(0),
                 calls: AtomicUsize::new(0),
                 probed: Mutex::new(Vec::new()),
+                normalize_delay: None,
             }
         }
 
         fn with_delay(mut self, f: impl Fn(&Path) -> Duration + Send + Sync + 'static) -> Self {
             self.delay = Box::new(f);
+            self
+        }
+
+        /// Separate delays for measure (and verify) and normalize calls.
+        fn with_phase_delays(mut self, measure: Duration, normalize: Duration) -> Self {
+            self.delay = Box::new(move |_| measure);
+            self.normalize_delay = Some(Box::new(move |_| normalize));
             self
         }
 
@@ -293,8 +304,7 @@ mod fake {
             InFlight(self)
         }
 
-        async fn pause(&self, input: &Path, cancel: &CancellationToken) -> Result<(), EngineError> {
-            let d = (self.delay)(input);
+        async fn pause(&self, d: Duration, cancel: &CancellationToken) -> Result<(), EngineError> {
             if d.is_zero() {
                 return Ok(());
             }
@@ -320,7 +330,7 @@ mod fake {
             cancel: &CancellationToken,
         ) -> Result<Measurement, EngineError> {
             let _in = self.enter();
-            self.pause(input, cancel).await?;
+            self.pause((self.delay)(input), cancel).await?;
             self.fake.measure(input, p, cancel).await
         }
 
@@ -331,7 +341,11 @@ mod fake {
             cancel: &CancellationToken,
         ) -> Result<Measurement, EngineError> {
             let _in = self.enter();
-            self.pause(&job.input, cancel).await?;
+            let d = match &self.normalize_delay {
+                Some(f) => f(&job.input),
+                None => (self.delay)(&job.input),
+            };
+            self.pause(d, cancel).await?;
             self.fake.normalize(job, progress, cancel).await
         }
 
@@ -400,6 +414,26 @@ mod fake {
             assert_eq!(m.summary().done, 3 * n);
             assert_eq!(m.batch_finished, 1);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_count_is_clamped_whatever_the_caller_asks() {
+        let engine = || Arc::new(Tracked::new(FakeEngine::ok(wav_probe())));
+        assert_eq!(start(engine(), 0).0.workers(), 1);
+        assert_eq!(start(engine(), 4).0.workers(), 4);
+        assert_eq!(start(engine(), 5).0.workers(), 4);
+        assert_eq!(start(engine(), 64).0.workers(), 4);
+
+        // And the limit holds at run time.
+        let dir = tempfile::tempdir().unwrap();
+        let tracked = Arc::new(
+            Tracked::new(FakeEngine::ok(wav_probe())).with_delay(slow(Duration::from_millis(40))),
+        );
+        let (q, mut rx) = start(tracked.clone(), 16);
+        q.add(files(dir.path(), 12, "c"), settings());
+        let mut m = Model::default();
+        until_batch_finished(&mut rx, &mut m, Duration::from_secs(30)).await;
+        assert_eq!(tracked.peak(), 4);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -994,33 +1028,41 @@ mod fake {
         let (q, mut rx) = start(engine.clone(), 2);
         let ids = q.add(files(dir.path(), 6, "b"), settings()).accepted;
         let mut m = Model::default();
-        until_batch_finished(&mut rx, &mut m, Duration::from_secs(5)).await;
+        // The two running jobs fail.
+        recv_until(&mut rx, &mut m, Duration::from_secs(5), |e, m| {
+            matches!(e, Event::Summary(_)) && m.summary().failed == 2
+        })
+        .await;
         assert_eq!(m.engine_broken, 1, "sent once");
-        // The two jobs that were running fail; the rest stay waiting.
-        assert_eq!(m.summary().failed, 2);
+        // The rest stay waiting, and the batch is not "finished": no
+        // BatchFinished while the broken engine holds rows back.
         assert_eq!(m.summary().waiting, 4);
+        assert_quiet(&mut rx, Duration::from_millis(200)).await;
+        assert_eq!(m.batch_finished, 0);
         let probes = engine.probed.lock().unwrap().len();
         assert_eq!(probes, 2);
 
-        // Nothing new starts: not later drops, not retries, not start().
+        // Nothing new starts: not later drops, not start(); retry is
+        // refused outright (no Queued row that would wait forever).
         q.add(files(dir.path(), 2, "later"), settings());
-        q.retry(ids[0]);
+        assert!(!q.retry(ids[0]), "retry refused while broken");
+        assert_eq!(q.state(ids[0]), Some(JobState::Failed));
         q.start();
         recv_until(&mut rx, &mut m, Duration::from_secs(5), |e, m| {
-            matches!(e, Event::Summary(_)) && m.summary().waiting == 7
+            matches!(e, Event::Summary(_)) && m.summary().waiting == 6
         })
         .await;
         assert_quiet(&mut rx, Duration::from_millis(200)).await;
         assert_eq!(engine.probed.lock().unwrap().len(), 2);
         assert_eq!(m.engine_broken, 1);
-        assert_eq!(m.summary().waiting, 7);
+        assert_eq!(m.batch_finished, 0);
 
-        // Running jobs can still be cancelled by the app; waiting ones too.
+        // The app can cancel the held rows; then the batch is over.
         q.cancel_all();
-        recv_until(&mut rx, &mut m, Duration::from_secs(5), |_, m| {
-            m.summary().waiting == 0
-        })
-        .await;
+        until_batch_finished(&mut rx, &mut m, Duration::from_secs(5)).await;
+        assert_eq!(m.summary().waiting, 0);
+        assert_eq!(m.summary().cancelled, 6);
+        assert_eq!(m.batch_finished, 1);
     }
 
     // ---- unread events and protected inputs ----
@@ -1086,6 +1128,190 @@ mod fake {
             })
             .unwrap();
         assert_eq!(out, a_norm);
+    }
+
+    /// D-38 for a later drop: `a.wav` is running and has already picked
+    /// `a_normalized.wav` (overwrite policy, the name exists) when
+    /// `a_normalized.wav` itself is dropped. At finalize the name is now a
+    /// protected input, so `a.wav`'s output goes to `a_normalized (2).wav`
+    /// and the second original stays byte-identical.
+    async fn later_drop_is_protected_from_a_running_job(phase: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let a = touch(dir.path(), "a.wav");
+        let a_norm = dir.path().join("a_normalized.wav");
+        let original = b"THE SECOND ORIGINAL".to_vec();
+        std::fs::write(&a_norm, &original).unwrap();
+        let (measure, normalize) = if phase == "measure" {
+            (Duration::from_millis(300), Duration::ZERO)
+        } else {
+            (Duration::ZERO, Duration::from_millis(300))
+        };
+        let engine = Arc::new(
+            Tracked::new(FakeEngine::ok(wav_probe())).with_phase_delays(measure, normalize),
+        );
+        let overwrite = Arc::new(Settings {
+            on_conflict: Conflict::Overwrite,
+            ..Settings::default()
+        });
+        let (q, mut rx) = start(engine, 2);
+        let first = q.add(vec![a], overwrite.clone()).accepted[0];
+        let mut m = Model::default();
+        recv_until(
+            &mut rx,
+            &mut m,
+            Duration::from_secs(5),
+            |e, _| match phase {
+                "measure" => matches!(e, Event::Measuring { .. }),
+                _ => matches!(e, Event::Normalizing { .. }),
+            },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(q.state(first), Some(JobState::Running), "still in {phase}");
+        let second = q.add(vec![a_norm.clone()], overwrite).accepted[0];
+        let ev = until_batch_finished(&mut rx, &mut m, Duration::from_secs(10)).await;
+        let out = |id| {
+            ev.iter()
+                .find_map(|e| match e {
+                    Event::Done { id: i, output, .. } if *i == id => Some(output.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("job {id} done: {ev:#?}"))
+        };
+        assert_eq!(out(first), dir.path().join("a_normalized (2).wav"));
+        assert_eq!(out(second), dir.path().join("a_normalized_normalized.wav"));
+        assert_eq!(
+            std::fs::read(&a_norm).unwrap(),
+            original,
+            "second original intact"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_dropped_while_another_is_measuring_is_never_overwritten() {
+        later_drop_is_protected_from_a_running_job("measure").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_dropped_while_another_is_normalizing_is_never_overwritten() {
+        later_drop_is_protected_from_a_running_job("normalize").await;
+    }
+
+    /// The batch is released only when nothing is active or waiting: a
+    /// clear while another job runs keeps the finished outputs reserved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clearing_while_a_job_runs_keeps_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = touch(dir.path(), "a.wav");
+        let slow_file = touch(dir.path(), "slow.wav");
+        let engine = Arc::new(Tracked::new(FakeEngine::ok(wav_probe())).with_delay(|p| {
+            if name_has(p, "slow") {
+                Duration::from_secs(60)
+            } else {
+                Duration::ZERO
+            }
+        }));
+        let overwrite = Arc::new(Settings {
+            on_conflict: Conflict::Overwrite,
+            ..Settings::default()
+        });
+        let (q, mut rx) = start(engine, 2);
+        let ids = q
+            .add(vec![a.clone(), slow_file], overwrite.clone())
+            .accepted;
+        let mut m = Model::default();
+        recv_until(&mut rx, &mut m, Duration::from_secs(5), |_, m| {
+            m.state(ids[0]) == Some(Row::Finished(JobState::Done))
+        })
+        .await;
+        assert_eq!(q.state(ids[1]), Some(JobState::Running));
+        // Clears a.wav's row, but slow.wav still runs: the batch goes on,
+        // so a_normalized.wav stays reserved and a new a.wav gets (2).
+        q.clear_completed();
+        let again = q.add(vec![a], overwrite).accepted[0];
+        let ev = recv_until(&mut rx, &mut m, Duration::from_secs(5), |_, m| {
+            m.state(again) == Some(Row::Finished(JobState::Done))
+        })
+        .await;
+        let out = ev.iter().find_map(|e| match e {
+            Event::Done { id, output, .. } if *id == again => Some(output.clone()),
+            _ => None,
+        });
+        assert_eq!(out, Some(dir.path().join("a_normalized (2).wav")));
+        q.cancel_all();
+        until_batch_finished(&mut rx, &mut m, Duration::from_secs(5)).await;
+    }
+
+    /// A FIFO named like audio is rejected at drop time, and the pipeline's
+    /// preflight refuses it without opening it (which would block).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fifo_is_rejected_and_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.wav");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let engine = Arc::new(Tracked::new(FakeEngine::ok(wav_probe())));
+        let (q, _rx) = start(engine.clone(), 2);
+        let added = q.add(vec![fifo.clone()], settings());
+        assert!(added.accepted.is_empty());
+        assert_eq!(added.rejected[0].reason, RejectReason::NotAFile);
+
+        // The pipeline itself (a FIFO that appeared after the drop), on its
+        // own thread: a blocking open() would not be interrupted by a
+        // timeout on this one.
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let ctx = PipelineCtx::without_journal();
+            let out = rt.block_on(super::common::pipe::run(
+                engine,
+                &ctx,
+                &fifo,
+                Settings::default(),
+            ));
+            let _ = tx.send(out.0);
+        });
+        let outcome = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("preflight must not block on a FIFO");
+        match outcome {
+            FileOutcome::Failed(f) => assert_eq!(f.kind, FailureKind::Unreadable),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// Decision 8: if the instance lock cannot be taken (an odd data dir),
+    /// the app still runs, without a crash journal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_the_lock_the_queue_runs_without_a_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        // The "data dir" is under a regular file: it cannot be created.
+        let blocker = touch(dir.path(), "not a dir");
+        let err = loudnorm_core::instance::acquire(&blocker.join("data")).unwrap_err();
+        assert!(matches!(
+            err,
+            loudnorm_core::instance::InstanceError::Io { .. }
+        ));
+
+        let engine = Arc::new(Tracked::new(FakeEngine::ok(wav_probe())));
+        let (q, mut rx) = Queue::with_config(
+            engine,
+            QueueConfig {
+                journal: None,
+                ..QueueConfig::default()
+            },
+        );
+        let id = q.add(files(dir.path(), 1, "j"), settings()).accepted[0];
+        let mut m = Model::default();
+        until_batch_finished(&mut rx, &mut m, Duration::from_secs(5)).await;
+        assert_eq!(m.state(id), Some(Row::Finished(JobState::Done)));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1203,7 +1429,8 @@ mod real {
         assert!(partials(dir.path()).is_empty());
     }
 
-    /// Cancelling six running files leaves no partial files and no ffmpeg.
+    /// Cancelling six files (four running, two waiting) leaves no partial
+    /// files and no ffmpeg.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cancelling_six_running_files_leaves_nothing_behind() {
         let Some((ffmpeg, ffprobe)) = paths() else {
@@ -1223,18 +1450,20 @@ mod real {
         let (q, mut rx) = Queue::with_config(
             engine,
             QueueConfig {
+                // Clamped to MAX_WORKERS (decision 4): four run, two wait.
                 workers: 6,
                 journal: None,
             },
         );
+        assert_eq!(q.workers(), loudnorm_core::queue::MAX_WORKERS);
         let ids = q.add(inputs, Arc::new(Settings::default())).accepted;
         assert_eq!(ids.len(), 6);
         let mut m = Model::default();
         recv_until(&mut rx, &mut m, Duration::from_secs(30), |_, m| {
-            m.summary().active == 6
+            m.summary().active == 4
         })
         .await;
-        // Wait until the six engine processes are running.
+        // Wait until the engine processes are running.
         let marker = dir.path().to_string_lossy().into_owned();
         assert!(
             procs::find_by_arg(&marker, Duration::from_secs(30)).is_some(),
@@ -1254,6 +1483,82 @@ mod real {
             None,
             "no ffmpeg left"
         );
+    }
+
+    /// D-38 with the real engine: `a_normalized.flac` (an original) is
+    /// dropped while `a.flac`, which picked that name under the overwrite
+    /// policy, is measuring or normalizing.
+    async fn later_drop_is_protected(phase: &str) {
+        let Some((ffmpeg, ffprobe)) = paths() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.flac");
+        ok(fixtures::long_tone(&ffmpeg, &a, 10.0 * 60.0));
+        let a_norm = dir.path().join("a_normalized.flac");
+        ok(fixtures::pink_noise(
+            &ffmpeg,
+            &a_norm,
+            fixtures::PINK_SECS,
+            &["-c:a", "flac"],
+        ));
+        let original = std::fs::read(&a_norm).unwrap();
+
+        let engine = Arc::new(FfmpegEngine::new(&ffmpeg, &ffprobe));
+        let (q, mut rx) = Queue::with_config(engine, QueueConfig::default());
+        let overwrite = Arc::new(Settings {
+            on_conflict: loudnorm_core::settings::Conflict::Overwrite,
+            ..Settings::default()
+        });
+        let first = q.add(vec![a], overwrite.clone()).accepted[0];
+        let mut m = Model::default();
+        recv_until(
+            &mut rx,
+            &mut m,
+            Duration::from_secs(60),
+            |e, _| match phase {
+                "measure" => matches!(e, Event::Measuring { .. }),
+                _ => matches!(e, Event::Normalizing { percent, .. } if *percent > 0.0),
+            },
+        )
+        .await;
+        if phase == "measure" {
+            // Let ffmpeg get into the measure pass.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(
+            q.state(first),
+            Some(loudnorm_core::queue::JobState::Running),
+            "still in {phase}"
+        );
+        let second = q.add(vec![a_norm.clone()], overwrite).accepted[0];
+        let ev = until_batch_finished(&mut rx, &mut m, Duration::from_secs(300)).await;
+        let out = |id| {
+            ev.iter()
+                .find_map(|e| match e {
+                    Event::Done { id: i, output, .. } if *i == id => Some(output.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("job {id} done: {ev:#?}"))
+        };
+        assert_eq!(out(first), dir.path().join("a_normalized (2).flac"));
+        assert_eq!(out(second), dir.path().join("a_normalized_normalized.flac"));
+        assert_eq!(
+            std::fs::read(&a_norm).unwrap(),
+            original,
+            "the second original is byte-identical"
+        );
+        assert!(partials(dir.path()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_dropped_while_another_is_measuring_is_never_overwritten() {
+        later_drop_is_protected("measure").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_dropped_while_another_is_normalizing_is_never_overwritten() {
+        later_drop_is_protected("normalize").await;
     }
 }
 
@@ -1368,7 +1673,7 @@ mod instance {
         let left = data.path().join(".song.loudnorm-7.partial.wav");
         std::fs::write(&left, b"partial").unwrap();
         {
-            let old = loudnorm_core::journal::Journal::open(&journal_path);
+            let old = loudnorm_core::journal::Journal::open(&lock, &journal_path);
             assert!(old.add_temp(&left));
         }
         let (report, journal) = lock.recover(&journal_path, Path::new("/no/such/ffmpeg"));
