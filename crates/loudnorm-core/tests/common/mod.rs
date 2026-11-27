@@ -203,3 +203,76 @@ pub mod procs {
         }
     }
 }
+
+pub mod fake;
+
+/// Helpers for the pipeline tests.
+pub mod pipe {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use loudnorm_core::engine::{Engine, Measurement};
+    use loudnorm_core::pipeline::{self, FileEvent, FileJob, FileOutcome, JobId, PipelineCtx};
+    use loudnorm_core::settings::Settings;
+    use tokio_util::sync::CancellationToken;
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    /// A job with a fresh id.
+    pub fn job(input: &Path, settings: Settings) -> FileJob {
+        FileJob {
+            id: JobId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            input: input.to_owned(),
+            settings: Arc::new(settings),
+        }
+    }
+
+    /// Runs one job to the end, collecting its events.
+    pub async fn run(
+        engine: Arc<dyn Engine>,
+        ctx: &PipelineCtx,
+        input: &Path,
+        settings: Settings,
+    ) -> (FileOutcome, Vec<FileEvent>) {
+        let mut events = Vec::new();
+        let out = pipeline::run(
+            job(input, settings),
+            engine,
+            ctx,
+            CancellationToken::new(),
+            |e| events.push(e),
+        )
+        .await;
+        (out, events)
+    }
+
+    /// The output path of a `Done` outcome, panicking otherwise.
+    pub fn done_output(o: &FileOutcome) -> PathBuf {
+        match o {
+            FileOutcome::Done { output, .. } => output.clone(),
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+
+    /// Every `*.partial.*` file in `dir`.
+    pub fn partials(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains(".partial."))
+            })
+            .collect()
+    }
+
+    /// Measures `path` with the engine (the re-measure the gate asks for).
+    pub async fn remeasure(engine: &dyn Engine, path: &Path) -> Measurement {
+        engine
+            .measure(path, &super::STREAMING, &CancellationToken::new())
+            .await
+            .unwrap_or_else(|e| panic!("re-measuring {}: {e}", path.display()))
+    }
+}

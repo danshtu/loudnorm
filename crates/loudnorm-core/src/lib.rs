@@ -1,6 +1,9 @@
 //! UI-independent core: settings, engine, pipeline, queue.
 
 pub mod engine;
+pub mod errors;
+pub mod journal;
+pub mod pipeline;
 pub mod settings;
 
 #[cfg(test)]

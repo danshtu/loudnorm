@@ -36,6 +36,7 @@ async fn job(engine: &FfmpegEngine, input: &Path, output: &Path) -> NormalizeJob
         output_i: None,
         output_tp: None,
         normalization_type: None,
+        decode_errors: 0,
     };
     NormalizeJob {
         input: input.to_owned(),
@@ -203,6 +204,7 @@ async fn cancel_before_start_spawns_nothing() {
             output_i: None,
             output_tp: None,
             normalization_type: None,
+            decode_errors: 0,
         },
         gain: plan_gain(
             &Measurement {
@@ -214,6 +216,7 @@ async fn cancel_before_start_spawns_nothing() {
                 output_i: None,
                 output_tp: None,
                 normalization_type: None,
+                decode_errors: 0,
             },
             &STREAMING,
         ),
