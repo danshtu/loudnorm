@@ -18,9 +18,8 @@ use gpui_kit::*;
 
 use crate::queue::{Queue, RowState};
 use crate::sidecar::EngineStatus;
-use crate::{Quit, START, notify, sidecar, startup};
+use crate::{Quit, START, motion, notify, sidecar, startup};
 
-const TICK: Duration = Duration::from_millis(50);
 const PRESETS: [&str; 4] = [
     "Streaming (−14 LUFS)",
     "Podcast (−16 LUFS)",
@@ -38,6 +37,8 @@ enum Screen {
 
 pub struct Options {
     pub demo: bool,
+    /// Queue the demo files as a real, animated batch (CPU measurements).
+    pub demo_batch: bool,
     pub exit_after_first_frame: bool,
 }
 
@@ -50,6 +51,10 @@ pub struct ShellView {
     notice: Option<String>,
     engine: Option<EngineStatus>,
     renderer: Option<String>,
+    /// No GPU: no spinner, step text with elapsed seconds, fewer redraws.
+    reduced_motion: bool,
+    /// What the queue looked like at the last redraw (reduced motion only).
+    last_queue_view: u64,
     first_frame_logged: bool,
     exit_after_first_frame: bool,
     close_confirmed: bool,
@@ -143,6 +148,8 @@ impl ShellView {
             notice: None,
             engine: None,
             renderer: None,
+            reduced_motion: false,
+            last_queue_view: 0,
             first_frame_logged: false,
             exit_after_first_frame: options.exit_after_first_frame,
             close_confirmed: false,
@@ -184,6 +191,9 @@ impl ShellView {
 
         if options.demo {
             this.load_demo();
+        } else if options.demo_batch {
+            let paths = demo_files();
+            this.add_paths(&paths, "DEMO_BATCH", window, cx);
         }
         this
     }
@@ -238,18 +248,21 @@ impl ShellView {
             return;
         }
         self.ticking = true;
+        let mut interval = self.tick_interval();
         cx.spawn_in(window, async move |this, cx| {
             let mut last = Instant::now();
             loop {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(interval).await;
                 let now = Instant::now();
                 let dt = now - last;
                 last = now;
-                let keep_going = this
+                match this
                     .update_in(cx, |this, window, cx| this.on_tick(dt, window, cx))
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
+                    .ok()
+                    .flatten()
+                {
+                    Some(next) => interval = next,
+                    None => break,
                 }
             }
             this.update(cx, |this, _| this.ticking = false).ok();
@@ -257,9 +270,39 @@ impl ShellView {
         .detach();
     }
 
-    /// Returns whether the timer should keep running. When nothing is
+    /// Hash of what the rows display in reduced-motion mode.
+    fn queue_view_hash(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for row in self.queue.rows() {
+            row.id.hash(&mut h);
+            std::mem::discriminant(&row.state).hash(&mut h);
+            match row.state {
+                RowState::Normalizing { percent } => percent.hash(&mut h),
+                RowState::Measuring => row.phase_elapsed().as_secs().hash(&mut h),
+                _ => {}
+            }
+            row.highlight.is_zero().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn tick_interval(&self) -> Duration {
+        if self.reduced_motion {
+            motion::REDUCED_TICK
+        } else {
+            motion::TICK
+        }
+    }
+
+    /// Returns the next timer interval, or `None` to stop. When nothing is
     /// pending the timer stops, so an idle window does no work at all.
-    fn on_tick(&mut self, dt: Duration, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn on_tick(
+        &mut self,
+        dt: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Duration> {
         let result = self.queue.tick(dt);
         if result.batch_finished {
             let focused = window.is_window_active();
@@ -273,9 +316,19 @@ impl ShellView {
             }
         }
         if result.changed {
-            cx.notify();
+            if self.reduced_motion {
+                // Redraw only when the visible text changes: each software
+                // redraw of the window costs tens of milliseconds of CPU.
+                let view = self.queue_view_hash();
+                if view != self.last_queue_view {
+                    self.last_queue_view = view;
+                    cx.notify();
+                }
+            } else {
+                cx.notify();
+            }
         }
-        self.queue.needs_tick()
+        self.queue.needs_tick().then(|| self.tick_interval())
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -309,26 +362,7 @@ impl ShellView {
     }
 
     fn load_demo(&mut self) {
-        let dir = std::env::temp_dir().join("loudnorm-gpui-spike-demo");
-        let names = [
-            "tést 音楽 file (1).wav",
-            "Ünïcödé — 日本語 mix.flac",
-            "podcast episode 12.mp3",
-            "привет мир.ogg",
-            "broken recording.wav",
-            "cancelled take.aiff",
-        ];
-        let _ = std::fs::create_dir_all(&dir);
-        let paths: Vec<PathBuf> = names
-            .iter()
-            .map(|n| {
-                let p = dir.join(n);
-                if !p.exists() {
-                    let _ = std::fs::write(&p, b"not audio, spike placeholder");
-                }
-                p
-            })
-            .collect();
+        let paths = demo_files();
         let (before, after) = crate::queue::fake_loudness(&paths[3], -14.0);
         self.queue
             .push_demo(paths[0].clone(), RowState::Waiting, false);
@@ -360,11 +394,7 @@ impl ShellView {
         );
         self.queue
             .push_demo(paths[5].clone(), RowState::Cancelled, false);
-        println!(
-            "DEMO rows={} dir={:?}",
-            self.queue.rows().len(),
-            dir.display().to_string()
-        );
+        println!("DEMO rows={}", self.queue.rows().len());
     }
 
     // ---- close confirmation ---------------------------------------------
@@ -441,7 +471,8 @@ impl ShellView {
                             .when(!engine_ok, |d| d.text_color(theme.danger))
                             .child(engine),
                     )
-                    .when_some(self.renderer.clone(), |d, r| d.child(r)),
+                    .when_some(self.renderer.clone(), |d, r| d.child(r))
+                    .when(self.reduced_motion, |d| d.child("Reduced motion (no GPU)")),
             )
     }
 
@@ -502,19 +533,29 @@ impl ShellView {
                 let dimmed = row.state == RowState::Waiting;
                 let state: AnyElement = match &row.state {
                     RowState::Waiting => div().child("Waiting").into_any_element(),
+                    // Without a GPU the spinner would redraw ~60 times a
+                    // second on the CPU; show the step and elapsed time instead.
+                    RowState::Measuring if self.reduced_motion => div()
+                        .child(match row.phase_elapsed().as_secs() {
+                            0 => "1/2 · Measuring…".to_string(),
+                            _ => {
+                                format!("1/2 · Measuring… {}", motion::elapsed(row.phase_elapsed()))
+                            }
+                        })
+                        .into_any_element(),
                     RowState::Measuring => h_flex()
                         .gap_2()
                         .child(Spinner::new().small())
-                        .child("Measuring loudness…")
+                        .child("1/2 · Measuring…")
                         .into_any_element(),
                     RowState::Normalizing { percent } => h_flex()
                         .gap_2()
                         .child(
                             div()
-                                .w(px(90.))
+                                .w(px(80.))
                                 .child(Progress::new(("progress", id)).value(*percent as f32)),
                         )
-                        .child(format!("Normalizing {percent}%"))
+                        .child(format!("2/2 · Normalizing {percent}%"))
                         .into_any_element(),
                     RowState::Done {
                         before_lufs,
@@ -765,6 +806,30 @@ impl ShellView {
     }
 }
 
+/// The demo files, created in the temp dir (they must exist for Reveal).
+fn demo_files() -> Vec<PathBuf> {
+    let dir = std::env::temp_dir().join("loudnorm-gpui-spike-demo");
+    let names = [
+        "tést 音楽 file (1).wav",
+        "Ünïcödé — 日本語 mix.flac",
+        "podcast episode 12.mp3",
+        "привет мир.ogg",
+        "broken recording.wav",
+        "cancelled take.aiff",
+    ];
+    let _ = std::fs::create_dir_all(&dir);
+    names
+        .iter()
+        .map(|n| {
+            let p = dir.join(n);
+            if !p.exists() {
+                let _ = std::fs::write(&p, b"not audio, spike placeholder");
+            }
+            p
+        })
+        .collect()
+}
+
 fn retry_button(id: u64, cx: &mut Context<ShellView>) -> Button {
     Button::new(("retry", id))
         .small()
@@ -822,8 +887,17 @@ impl Render for ShellView {
                 };
                 println!("GPU {specs:?}");
                 println!("APPEARANCE {:?}", window.appearance());
+                let (reduced, reason) = motion::decide(specs.as_ref().map(|s| {
+                    (
+                        s.device_name.as_str(),
+                        s.driver_name.as_str(),
+                        s.is_software_emulated,
+                    )
+                }));
+                println!("UI reduced_motion={reduced} ({reason})");
                 this.update(cx, |this, cx| {
                     this.renderer = Some(renderer);
+                    this.reduced_motion = reduced;
                     cx.notify();
                 })
                 .ok();

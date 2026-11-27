@@ -2,6 +2,7 @@
 //!
 //! Flags:
 //! - `--demo`: fill the queue with one row frozen in each state (screenshots).
+//! - `--demo-batch`: queue the demo files as a real, animated batch.
 //! - `--exit-after <secs>`: quit after a delay (CI launch test).
 //! - `--exit-after-first-frame`: quit once the first frame is drawn (cold start).
 //!
@@ -15,6 +16,7 @@
 // Every `unsafe` needs `#[expect(unsafe_code, reason)]` and a SAFETY comment.
 #![warn(unsafe_code)]
 
+mod motion;
 mod notify;
 mod queue;
 mod shell;
@@ -82,6 +84,7 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
+    let demo_batch = args.iter().any(|a| a == "--demo-batch");
     let exit_after_first_frame = args.iter().any(|a| a == "--exit-after-first-frame");
     let exit_after = args
         .iter()
@@ -156,6 +159,7 @@ fn main() {
                     ShellView::new(
                         Options {
                             demo,
+                            demo_batch,
                             exit_after_first_frame,
                         },
                         window,

@@ -66,6 +66,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Time spent in the current Measuring/Normalizing phase.
+    pub fn phase_elapsed(&self) -> Duration {
+        self.phase_elapsed
+    }
+
     pub fn file_name(&self) -> String {
         self.path
             .file_name()
