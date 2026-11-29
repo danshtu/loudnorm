@@ -35,3 +35,8 @@ directories = "6.0.0"
 # connects (GPUI panics without one). The version GPUI already pulls in.
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "=0.31.15"
+
+[dev-dependencies]
+# Headless GPUI window tests (the drop-after-key-press regression test).
+# Dev-only: release builds do not get the test-support feature.
+gpui-kit = { version = "=0.11.0", features = ["test-support"] }

@@ -3,6 +3,7 @@
 //! (steps 5–8). Each screen renders in its own module.
 
 mod already_running;
+mod drop_fix;
 mod main_screen;
 mod rows;
 mod settings_screen;
@@ -773,6 +774,8 @@ impl Render for LoudnormApp {
                     this.add_paths(paths.paths().to_vec(), "drop", window, cx);
                 }))
             })
+            // GPUI ignores file drags after a key press; see drop_fix.
+            .child(drop_fix::external_drag_fix())
             .child(self.title_bar(cx))
             .child(
                 // Files hovering anywhere over the window: a ring round the
