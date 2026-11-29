@@ -1,0 +1,400 @@
+//! Platform details, ported from the GPUI spike (`spikes/gpui-shell`):
+//! where the bundled engine is, the startup guard, reduced motion on
+//! software renderers, and the app data directory.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// The main binary's name. The Linux packages use it as the lib dir name and
+/// the `.desktop` file name, so it is also the window's Wayland `app_id` /
+/// X11 class (desktops match windows to their launcher by it).
+pub const MAIN_BINARY: &str = "loudnorm";
+/// Application identity (D-11): the bundle identifier, also the Windows
+/// AppUserModelID.
+pub const IDENTIFIER: &str = "io.github.danshtu.loudnorm";
+pub const APP_NAME: &str = "Loudnorm";
+
+// ---- the bundled engine -------------------------------------------------------
+
+/// Where the sidecars were looked for, and where they are.
+#[derive(Debug, Clone)]
+pub struct EnginePaths {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    /// Every directory searched, most specific first (for the error detail).
+    pub searched: Vec<PathBuf>,
+    /// `false` if no candidate directory had `ffmpeg`; then `ffmpeg` and
+    /// `ffprobe` point into the first candidate and the self-check fails.
+    pub found: bool,
+}
+
+fn exe_name(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Directories that may hold the sidecars, most specific first. Layouts
+/// produced by `app/packaging/*.toml`:
+/// - Windows (NSIS): next to `loudnorm.exe` in the install dir.
+/// - macOS (`.app`): `Loudnorm.app/Contents/MacOS/`, next to the binary, so
+///   the bundle's signature covers them.
+/// - Linux `.deb`: `/usr/lib/loudnorm/`, beside `/usr/bin/loudnorm`. Not
+///   `/usr/bin`, where `ffmpeg` would clash with the distro's package.
+/// - Linux AppImage: `$APPDIR/usr/libexec/loudnorm/`, beside
+///   `$APPDIR/usr/bin/loudnorm` (linuxdeploy rewrites ELF files under
+///   `usr/lib`, which breaks the static engine).
+/// - Development builds also try `engine/bin/<triple>/` of the repository,
+///   where `cargo xtask fetch-engine` installs them.
+pub fn engine_dirs(exe: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = exe.parent() {
+        if cfg!(target_os = "linux") {
+            dirs.push(dir.join("../lib").join(MAIN_BINARY));
+            dirs.push(dir.join("../libexec").join(MAIN_BINARY));
+        }
+        dirs.push(dir.to_owned());
+    }
+    if cfg!(debug_assertions)
+        && let Some(triple) = host_triple()
+    {
+        dirs.push(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../engine/bin")
+                .join(triple),
+        );
+    }
+    dirs
+}
+
+/// The engine triple of this build, in `engine.lock.toml`'s naming.
+fn host_triple() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+        _ => None,
+    }
+}
+
+/// Finds the bundled `ffmpeg` and `ffprobe` next to the running app.
+pub fn engine_paths() -> EnginePaths {
+    // dunce: canonicalize without the Windows `\\?\` prefix.
+    let exe = std::env::current_exe()
+        .and_then(dunce::canonicalize)
+        .unwrap_or_default();
+    resolve_engine(&engine_dirs(&exe))
+}
+
+fn resolve_engine(searched: &[PathBuf]) -> EnginePaths {
+    let ffmpeg = exe_name("ffmpeg");
+    let ffprobe = exe_name("ffprobe");
+    let found = searched.iter().find(|d| d.join(&ffmpeg).is_file());
+    let dir = found.or(searched.first()).cloned().unwrap_or_default();
+    let dir = dunce::canonicalize(&dir).unwrap_or(dir);
+    EnginePaths {
+        ffmpeg: dir.join(&ffmpeg),
+        ffprobe: dir.join(&ffprobe),
+        searched: searched.to_vec(),
+        found: found.is_some(),
+    }
+}
+
+// ---- app data -----------------------------------------------------------------
+
+/// The per-user data directory (instance lock, crash journal), named after
+/// the identity of D-11. `None` if the platform has no home directory.
+pub fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("io.github", "danshtu", "loudnorm")
+        .map(|d| d.data_dir().to_owned())
+}
+
+// ---- startup guard --------------------------------------------------------------
+
+/// Set once the first frame has been drawn.
+pub static FIRST_FRAME_DONE: AtomicBool = AtomicBool::new(false);
+
+const WATCHDOG: Duration = Duration::from_secs(30);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const EXIT_NO_DISPLAY: i32 = 2;
+pub const EXIT_NO_WINDOW: i32 = 3;
+pub const EXIT_NO_FRAME: i32 = 4;
+
+/// Prints why the app cannot start and exits. A clear message instead of
+/// GPUI's panic (no `wl_seat`) or hang (no renderer: `cx.quit()` has no
+/// effect at that point on Linux).
+pub fn fail(code: i32, message: &str) -> ! {
+    log::error!("startup failed (exit {code}): {message}");
+    println!("STARTUP_FAILED code={code} {message}");
+    eprintln!("Loudnorm could not start: {message}");
+    std::process::exit(code);
+}
+
+/// Exits with [`EXIT_NO_FRAME`] if no frame is drawn within 30 s (any
+/// other startup hang). `LOUDNORM_NO_WATCHDOG=1` disables it.
+pub fn start_watchdog() {
+    if std::env::var_os("LOUDNORM_NO_WATCHDOG").is_some() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("startup-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(WATCHDOG);
+            if !FIRST_FRAME_DONE.load(Ordering::SeqCst) {
+                fail(
+                    EXIT_NO_FRAME,
+                    &format!(
+                        "no frame was drawn within {} s. The graphics driver may be unusable \
+                         (Linux: install Mesa for software Vulkan or EGL; virtual machines: \
+                         enable 3D acceleration or use the basic display adapter).",
+                        WATCHDOG.as_secs()
+                    ),
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("startup watchdog not started: {e}");
+    }
+}
+
+/// What to ask GPUI for before it connects to the display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Windowing {
+    /// Let GPUI pick from the environment (Wayland, then X11).
+    Default,
+    /// Wayland is unusable; start on X11 instead (D-21).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    ForceX11,
+}
+
+/// The startup guard's display check (Linux only; elsewhere GPUI always
+/// has its native backend). Exits with [`EXIT_NO_DISPLAY`] if there is no
+/// usable display server.
+#[cfg(not(target_os = "linux"))]
+pub fn preflight() -> Windowing {
+    Windowing::Default
+}
+
+#[cfg(target_os = "linux")]
+pub fn preflight() -> Windowing {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let has_x11 = set("DISPLAY");
+    if !set("WAYLAND_DISPLAY") {
+        if has_x11 {
+            println!("STARTUP backend=x11 (WAYLAND_DISPLAY not set)");
+            return Windowing::Default;
+        }
+        fail(
+            EXIT_NO_DISPLAY,
+            "no display server: neither WAYLAND_DISPLAY nor DISPLAY is set.",
+        );
+    }
+    if set("WAYLAND_SOCKET") {
+        // An inherited socket can only be used once; leave it to GPUI.
+        println!("STARTUP backend=wayland (WAYLAND_SOCKET inherited, not probed)");
+        return Windowing::Default;
+    }
+    match wayland::probe() {
+        Ok(()) => {
+            println!("STARTUP backend=wayland (compositor has wl_seat)");
+            Windowing::Default
+        }
+        Err(reason) if has_x11 => {
+            println!("STARTUP backend=x11 fallback: Wayland unusable ({reason})");
+            Windowing::ForceX11
+        }
+        Err(reason) => fail(
+            EXIT_NO_DISPLAY,
+            &format!("the Wayland compositor is unusable ({reason}) and no X11 DISPLAY is set."),
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod wayland {
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+
+    use wayland_client::protocol::wl_registry;
+    use wayland_client::{Connection, Dispatch, QueueHandle};
+
+    #[derive(Default)]
+    struct Globals(Vec<String>);
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
+        fn event(
+            state: &mut Self,
+            _: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global { interface, .. } = event {
+                state.0.push(interface);
+            }
+        }
+    }
+
+    /// Connects to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` (or the absolute
+    /// path), lists the globals and checks the ones GPUI needs. The
+    /// connection is closed before GPUI makes its own.
+    pub fn probe() -> Result<(), String> {
+        let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_default();
+        let mut path = PathBuf::from(&display);
+        if path.is_relative() {
+            let runtime =
+                std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+            path = PathBuf::from(runtime).join(display);
+        }
+        let stream = UnixStream::connect(&path)
+            .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
+        let conn = Connection::from_socket(stream).map_err(|e| e.to_string())?;
+        let mut queue = conn.new_event_queue();
+        let _registry = conn.display().get_registry(&queue.handle(), ());
+        let mut globals = Globals::default();
+        queue
+            .roundtrip(&mut globals)
+            .map_err(|e| format!("registry roundtrip failed: {e}"))?;
+        let missing: Vec<&str> = ["wl_seat", "wl_compositor", "xdg_wm_base"]
+            .into_iter()
+            .filter(|g| !globals.0.iter().any(|have| have == g))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "compositor does not provide {}",
+                missing.join(", ")
+            ))
+        }
+    }
+}
+
+// ---- reduced motion -------------------------------------------------------------
+
+/// Device names of software rasterizers. GPUI flags llvmpipe and lavapipe
+/// as software, but reports Windows WARP ("Microsoft Basic Render Driver",
+/// vendor 0x1414) as a normal adapter.
+const SOFTWARE_DEVICES: &[&str] = &[
+    "llvmpipe",
+    "lavapipe",
+    "softpipe",
+    "swiftshader",
+    "basic render driver",
+];
+
+/// Whether to reduce motion, and why. With a software renderer every
+/// animation frame is a full redraw on the CPU (the spike measured a
+/// spinner at 19–65 % of a core), so the app shows text instead of a
+/// spinner and redraws at most twice a second. `LOUDNORM_REDUCED_MOTION=1`
+/// or `0` overrides the detection.
+pub fn reduced_motion(renderer: Option<(&str, &str, bool)>) -> (bool, String) {
+    match std::env::var("LOUDNORM_REDUCED_MOTION").as_deref() {
+        Ok("1") => return (true, "forced by LOUDNORM_REDUCED_MOTION=1".into()),
+        Ok("0") => return (false, "forced by LOUDNORM_REDUCED_MOTION=0".into()),
+        _ => {}
+    }
+    match renderer {
+        Some((device, driver, emulated)) if is_software(device, driver, emulated) => {
+            (true, format!("software renderer: {device}"))
+        }
+        Some((device, _, _)) => (false, format!("hardware renderer: {device}")),
+        // macOS reports no GPU details; Metal there is hardware.
+        None => (false, "renderer not reported".into()),
+    }
+}
+
+pub fn is_software(device: &str, driver: &str, emulated: bool) -> bool {
+    let device = device.to_lowercase();
+    emulated
+        || SOFTWARE_DEVICES.iter().any(|s| device.contains(s))
+        || driver.contains("0x1414") && device.contains("microsoft")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_dirs_cover_each_package_layout() {
+        let exe = Path::new("/opt/app/bin").join(exe_name("loudnorm"));
+        let dirs = engine_dirs(&exe);
+        if cfg!(target_os = "linux") {
+            // .deb: /usr/bin/loudnorm -> /usr/lib/loudnorm/ffmpeg; the
+            // AppImage has the same layout under $APPDIR/usr.
+            assert_eq!(dirs[0], PathBuf::from("/opt/app/bin/../lib/loudnorm"));
+            // AppImage: $APPDIR/usr/libexec/loudnorm/ffmpeg.
+            assert_eq!(dirs[1], PathBuf::from("/opt/app/bin/../libexec/loudnorm"));
+            assert_eq!(dirs[2], PathBuf::from("/opt/app/bin"));
+        } else {
+            // macOS Contents/MacOS and the Windows install dir.
+            assert_eq!(dirs[0], PathBuf::from("/opt/app/bin"));
+        }
+        if cfg!(debug_assertions) {
+            assert!(dirs.last().unwrap().ends_with(host_triple().unwrap()));
+        }
+    }
+
+    #[test]
+    fn resolves_the_first_dir_with_ffmpeg() {
+        let tmp = std::env::temp_dir().join(format!("loudnorm-app-test-{}", std::process::id()));
+        let (empty, full) = (tmp.join("empty"), tmp.join("full"));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join(exe_name("ffmpeg")), b"").unwrap();
+
+        let paths = resolve_engine(&[empty.clone(), full.clone()]);
+        assert!(paths.found);
+        let full = dunce::canonicalize(&full).unwrap();
+        assert_eq!(paths.ffmpeg, full.join(exe_name("ffmpeg")));
+        assert_eq!(paths.ffprobe, full.join(exe_name("ffprobe")));
+
+        let missing = resolve_engine(std::slice::from_ref(&empty));
+        assert!(!missing.found);
+        assert_eq!(missing.searched, vec![empty.clone()]);
+        assert!(
+            missing
+                .ffmpeg
+                .starts_with(dunce::canonicalize(&empty).unwrap())
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn no_verbatim_prefix_on_windows() {
+        let tmp = std::env::temp_dir();
+        let paths = resolve_engine(&[tmp]);
+        assert!(!paths.ffmpeg.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn detects_software_renderers() {
+        assert!(is_software(
+            "llvmpipe (LLVM 20.1.2, 256 bits)",
+            "llvmpipe",
+            true
+        ));
+        assert!(is_software("llvmpipe (LLVM 23.1.4)", "llvmpipe", false));
+        assert!(is_software(
+            "Microsoft Basic Render Driver",
+            "Unknown Vendor (ID: 0x1414)",
+            false
+        ));
+        assert!(!is_software(
+            "AMD Radeon Graphics (RADV REMBRANDT)",
+            "radv",
+            false
+        ));
+        assert!(!is_software("NVIDIA GeForce RTX 4070", "NVIDIA", false));
+        assert!(!is_software("Intel(R) UHD Graphics 620", "Intel", false));
+    }
+
+    #[test]
+    fn data_dir_uses_the_app_identity() {
+        if let Some(dir) = data_dir() {
+            assert!(dir.to_string_lossy().contains("loudnorm"));
+        }
+    }
+}

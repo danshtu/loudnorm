@@ -1,0 +1,37 @@
+[package]
+name = "loudnorm-app"
+description = "Loudnorm: the desktop app (GPUI interface over loudnorm-core)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+default-run = "loudnorm"
+
+[[bin]]
+name = "loudnorm"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+loudnorm-core = { path = "../crates/loudnorm-core" }
+# UI (D-12): exact pins, bumped only deliberately. gpui-kit 0.11.0 is
+# Longbridge's component library plus a facade over GPUI; it pins the
+# gpui-pre snapshot itself (zed@f126950) and enables both the Wayland and
+# X11 backends. `gpui-pre` is listed only to pin it here as well; the code
+# reaches GPUI through `gpui_kit`. The `gpui-fast` fork feature stays off.
+gpui-kit = "=0.11.0"
+gpui-pre-pin = { package = "gpui-pre", version = "=0.3.14" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+# Paths without the Windows `\\?\` verbatim prefix.
+dunce = "=1.0.5"
+log = "0.4"
+# The app data dir for the instance lock and the crash journal (same crate
+# and version core uses for the settings dir, D-11).
+directories = "6.0.0"
+
+# Startup guard: probe the Wayland compositor for wl_seat before GPUI
+# connects (GPUI panics without one). The version GPUI already pulls in.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "=0.31.15"
