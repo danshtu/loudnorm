@@ -16,14 +16,14 @@ The user name and a personal music file name are redacted below.
 | 3. Starts on this machine; renderer line | **Pass.** Metal on Apple silicon (the spike prints `GPU None`; no software renderer). First frame 126–346 ms. |
 | 4. Package installs with the sidecar | **Pass.** `ENGINE ok path=…/Loudnorm GPUI Spike.app/Contents/MacOS/ffmpeg`. |
 | 5. Idle CPU near zero | **Pass.** 0% idle, up to 10% while processing, about 70 MB RAM, no Energy entries. |
-| Also: theme, settings, typing | **Pass.** Dark theme on a dark system. The preset select, the stepper (0.5 steps), typing (clamps to −5 on the way, as expected) and the notify toggle all work. The dead key gives `_ünï` = `[U+005F U+00FC U+006E U+00EF]`. |
+| Also: theme, settings, typing | **Pass.** It follows the system theme live, dark and light. The preset select, the stepper (0.5 steps), typing (clamps to −5 on the way, as expected) and the notify toggle all work. The dead key gives `_ünï` = `[U+005F U+00FC U+006E U+00EF]`. |
 
 ## Notes for the real app (not GPUI failures, D-29)
 
 - **Notification permission:** the first notification logged `system notification authorization failed: Notifications are not allowed for this application`; later ones succeeded after permission was granted. The real app must request authorization deliberately and handle a refusal.
 - **Monospace font:** `failed to load font … family: "monospace" … no font found`. GPUI on macOS has no generic monospace alias, so use a named font (for example Menlo) for the Details text.
 - **Shutdown race:** `LOG ERROR : handling active status change for window …: window not found` at exit is harmless.
-- **Not yet confirmed:** "Keep working" keeps the window, and Cmd+Q while busy prompts. Only one prompt is logged, answered "Cancel files and close". A live switch to Light mode is also unconfirmed; only `APPEARANCE Dark` is logged.
+- **Confirmed by the owner afterwards:** "Keep working" keeps the window open and the rows keep running, and a live switch to Light mode applies the light theme. Cmd+Q while busy is still unconfirmed; the window close button prompt is confirmed.
 
 ## Key log lines
 
