@@ -1,0 +1,337 @@
+name: App build
+
+# Phase 5: builds the app's packages on all 3 OSes, installs each one,
+# launches it headless without a GPU, and uploads packages, logs and
+# screenshots. Manual only: macOS minutes bill at 10x (at most 3 runs).
+#
+# GitHub only dispatches workflows that are on the default branch or have
+# run before, so a run from a branch is started by pushing a tag:
+#   git tag app-build-N && git push origin app-build-N
+# A tag ending in "-linux" skips the macOS and Windows jobs.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["app-build-*"]
+
+concurrency:
+  group: app-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PACKAGER_VERSION: 0.11.8
+  OUT: target/app-out
+  # A stripped binary without changing the workspace profile.
+  BUILD: cargo build --release -p loudnorm-app --locked --config profile.release.strip=true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: app-build-linux
+      - name: System packages (build + headless run)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev \
+            xvfb mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri weston \
+            imagemagick fonts-noto-cjk x11-utils
+      - name: Engine
+        run: cargo xtask fetch-engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: $BUILD
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (.deb, .AppImage)
+        # linuxdeploy's bundled strip fails on some newer system libraries.
+        env:
+          NO_STRIP: "1"
+        run: cargo packager -c app/packaging/linux.toml
+      - name: Inspect packages
+        run: |
+          mkdir -p "$OUT"
+          deb=$(ls target/packages/*.deb)
+          appimage=$(ls target/packages/*.AppImage)
+          {
+            echo "## sizes (bytes)"
+            stat -c '%s %n' target/release/loudnorm "$deb" "$appimage"
+            echo "## deb info"; dpkg-deb -I "$deb"
+            echo "## deb contents"; dpkg-deb -c "$deb"
+            echo "## ldd"; ldd target/release/loudnorm
+          } | tee "$OUT/linux-packages.txt"
+          for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt; do
+            dpkg-deb -c "$deb" | grep -q "usr/lib/loudnorm/$f" || { echo "missing /usr/lib/loudnorm/$f"; exit 1; }
+          done
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
+          ls -la "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/" | tee -a "$OUT/linux-packages.txt"
+          # The packaged engine must be the pinned build, byte for byte (the
+          # packager must not rewrite it; linuxdeploy did, under usr/lib).
+          mkdir "$RUNNER_TEMP/deb" && dpkg-deb -x "$deb" "$RUNNER_TEMP/deb"
+          for b in ffmpeg ffprobe; do
+            pinned=$(sha256sum < "engine/bin/x86_64-unknown-linux-gnu/$b")
+            test "$(sha256sum < "$RUNNER_TEMP/deb/usr/lib/loudnorm/$b")" = "$pinned"
+            test "$(sha256sum < "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/$b")" = "$pinned"
+          done
+          echo "packaged engine = pinned engine (deb, AppImage)" | tee -a "$OUT/linux-packages.txt"
+      - name: Install the .deb
+        run: sudo apt-get install -y "./$(ls target/packages/*.deb)"
+      - name: X11 launch on Xvfb, software rendering (no GPU)
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          xvfb=$!
+          sleep 2
+          export DISPLAY=:99
+          # The installed .deb: the engine resolves in the installed layout.
+          loudnorm --exit-after 30 > "$OUT/linux-x11.log" 2>&1 &
+          pid=$!
+          sleep 15
+          import -window root "$OUT/screenshot-linux-x11.png"
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/linux-x11.log"
+          cat "$OUT/linux-x11.log"
+          test "$rc" = 0
+          grep -q 'first frame after' "$OUT/linux-x11.log"
+          grep -q 'engine ok: ffmpeg 9.1 at /usr/lib/loudnorm/ffmpeg' "$OUT/linux-x11.log"
+          grep -q 'queue: [1-4] workers' "$OUT/linux-x11.log"
+          if grep -q '^STARTUP_FAILED' "$OUT/linux-x11.log"; then exit 1; fi
+
+          # The AppImage, extracted (no FUSE on the runner).
+          "$RUNNER_TEMP/squashfs-root/AppRun" --exit-after 8 > "$OUT/linux-appimage.log" 2>&1
+          cat "$OUT/linux-appimage.log"
+          grep -q 'engine ok: ffmpeg 9.1 at .*squashfs-root/usr/libexec/loudnorm/ffmpeg' "$OUT/linux-appimage.log"
+
+          # Idle CPU over 30 s with an empty window.
+          loudnorm > /dev/null 2>&1 &
+          pid=$!
+          sleep 5
+          t0=$(awk '{print $14 + $15}' /proc/$pid/stat)
+          sleep 30
+          t1=$(awk '{print $14 + $15}' /proc/$pid/stat)
+          rss=$(awk '/VmRSS/ {print $2}' /proc/$pid/status)
+          kill "$pid"
+          echo "idle_cpu_ticks_30s=$((t1 - t0)) clk_tck=$(getconf CLK_TCK) rss_kb=$rss" | tee "$OUT/linux-idle.txt"
+          kill "$xvfb" || true
+      - name: Wayland launch on weston, software rendering (no GPU)
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          # GPUI needs wl_seat. weston >= 14: headless --fake-seat. weston 13
+          # (Ubuntu 24.04) lacks it, so weston runs on its X11 backend inside
+          # Xvfb: still no GPU, but with a seat.
+          if weston --help 2>&1 | grep -q -- --fake-seat; then
+            mode=headless-fake-seat
+            weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
+              --socket=wayland-1 --idle-time=0 > "$OUT/weston.log" 2>&1 &
+          else
+            mode=x11-nested-in-xvfb
+            Xvfb :98 -screen 0 1280x800x24 -nolisten tcp > "$OUT/xvfb98.log" 2>&1 &
+            sleep 2
+            DISPLAY=:98 weston --backend=x11 --renderer=pixman --width=1280 --height=800 \
+              --socket=wayland-1 --idle-time=0 > "$OUT/weston.log" 2>&1 &
+          fi
+          echo "weston_mode=$mode $(weston --version)" | tee "$OUT/linux-wayland.log"
+          sleep 3
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-1 \
+            loudnorm --exit-after 30 >> "$OUT/linux-wayland.log" 2>&1 &
+          pid=$!
+          sleep 15
+          if [ "$mode" = x11-nested-in-xvfb ]; then
+            DISPLAY=:98 import -window root "$OUT/screenshot-linux-wayland.png"
+          else
+            (cd "$OUT" && WAYLAND_DISPLAY=wayland-1 weston-screenshooter)
+            mv "$OUT"/wayland-screenshot-*.png "$OUT/screenshot-linux-wayland.png"
+          fi
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/linux-wayland.log"
+          pkill -x weston || true
+          cat "$OUT/linux-wayland.log"
+          test "$rc" = 0
+          grep -q '^STARTUP backend=wayland' "$OUT/linux-wayland.log"
+          grep -q 'first frame after' "$OUT/linux-wayland.log"
+          grep -q 'engine ok: ffmpeg 9.1 at /usr/lib/loudnorm/ffmpeg' "$OUT/linux-wayland.log"
+      - name: Startup guard (no display, no seat, no GPU driver -> clear exit, never hang)
+        run: BIN=/usr/bin/loudnorm OUT="$OUT/guard" app/scripts/linux-startup-guard-test.sh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: app-linux
+          retention-days: 14
+          path: |
+            target/packages/*.deb
+            target/packages/*.AppImage
+            target/app-out/
+
+  macos:
+    # A tag ending in "-linux" runs the Linux job only (macOS bills at 10x).
+    if: ${{ !endsWith(github.ref_name, '-linux') }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: app-build-macos
+      - name: Engine
+        run: cargo xtask fetch-engine --target aarch64-apple-darwin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: $BUILD
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (.dmg), ad-hoc signed (D-10) if cargo-packager allows it
+        run: |
+          mkdir -p app/packaging/bin "$OUT"
+          for b in ffmpeg ffprobe; do
+            cp "engine/bin/aarch64-apple-darwin/$b" "app/packaging/bin/$b-aarch64-apple-darwin"
+          done
+          if cargo packager -c app/packaging/macos.toml; then
+            echo "packaging=adhoc-signed" | tee "$OUT/macos-signing.txt"
+          else
+            echo "packaging=adhoc FAILED, retrying unsigned" | tee "$OUT/macos-signing.txt"
+            rm -rf target/packages
+            sed '/^signing-identity/d' app/packaging/macos.toml > app/packaging/macos-unsigned.toml
+            cargo packager -c app/packaging/macos-unsigned.toml
+            echo "packaging=unsigned (linker-signed binaries only)" | tee -a "$OUT/macos-signing.txt"
+          fi
+      - name: Inspect the .dmg
+        run: |
+          dmg=$(ls target/packages/*.dmg)
+          hdiutil attach "$dmg" -nobrowse -mountpoint /Volumes/loudnorm
+          app="/Volumes/loudnorm/Loudnorm.app"
+          {
+            echo "## sizes (bytes)"
+            stat -f '%z %N' target/release/loudnorm "$dmg"
+            echo "## bundle"; ls -la "$app/Contents/MacOS"
+            echo "## resources"; ls -la "$app/Contents/Resources" "$app/Contents/Resources/LICENSES"
+            echo "## codesign app"; codesign -dv --verbose=2 "$app" 2>&1 || true
+            echo "## codesign ffmpeg"; codesign -dv --verbose=2 "$app/Contents/MacOS/ffmpeg" 2>&1 || true
+            echo "## verify"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1 || true
+            echo "## otool"; otool -L "$app/Contents/MacOS/loudnorm"
+          } | tee "$OUT/macos-packages.txt"
+          test -x "$app/Contents/MacOS/ffmpeg"
+          test -x "$app/Contents/MacOS/ffprobe"
+          cp -R "$app" "$RUNNER_TEMP/"
+          hdiutil detach /Volumes/loudnorm
+      - name: Launch from the bundle (runner as-is)
+        run: |
+          bin="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/loudnorm"
+          "$bin" --exit-after 30 > "$OUT/macos.log" 2>&1 &
+          pid=$!
+          sleep 15
+          screencapture -x "$OUT/screenshot-macos.png" || echo "screencapture failed"
+          rc=0; wait "$pid" || rc=$?; echo "exit=$rc" >> "$OUT/macos.log"
+          cat "$OUT/macos.log"
+          test "$rc" = 0
+          grep -q 'first frame after' "$OUT/macos.log"
+          grep -q 'engine ok: ffmpeg 9.1 at .*Contents/MacOS/ffmpeg' "$OUT/macos.log"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: app-macos
+          retention-days: 14
+          path: |
+            target/packages/*.dmg
+            target/app-out/
+
+  windows:
+    if: ${{ !endsWith(github.ref_name, '-linux') }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: app-build-windows
+      - name: Engine
+        run: cargo xtask fetch-engine --target x86_64-pc-windows-msvc
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: $BUILD
+      - name: Install cargo-packager
+        run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: Package (NSIS .exe)
+        run: |
+          mkdir -p app/packaging/bin "$OUT"
+          for b in ffmpeg ffprobe; do
+            cp "engine/bin/x86_64-pc-windows-msvc/$b.exe" "app/packaging/bin/$b-x86_64-pc-windows-msvc.exe"
+          done
+          cargo packager -c app/packaging/windows.toml
+          ls -la target/packages
+      - name: Install silently and inspect
+        shell: pwsh
+        run: |
+          $out = Join-Path (Get-Location) $env:OUT
+          $installer = (Get-ChildItem target/packages/*-setup.exe, target/packages/*.exe | Select-Object -First 1).FullName
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          $dir = Join-Path $env:LOCALAPPDATA 'Loudnorm'
+          "## sizes (bytes)" | Tee-Object -FilePath "$out/windows-packages.txt"
+          Get-Item target/release/loudnorm.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          "## install dir $dir" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          Get-ChildItem -Recurse $dir | ForEach-Object { "$($_.Length) $($_.FullName)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES\LGPL-2.1.txt') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f missing from install dir" }
+          }
+          # The installed engine must be the pinned build, byte for byte.
+          foreach ($b in 'ffmpeg.exe', 'ffprobe.exe') {
+            $pinned = (Get-FileHash "engine/bin/x86_64-pc-windows-msvc/$b").Hash
+            if ((Get-FileHash (Join-Path $dir $b)).Hash -ne $pinned) { throw "$b differs from the pinned engine" }
+          }
+          "installed engine = pinned engine" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          "## display adapters" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) | $($_.DriverVersion)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+      - name: Launch the installed app (WARP / basic display adapter)
+        shell: pwsh
+        run: |
+          $out = Join-Path (Get-Location) $env:OUT
+          $exe = Join-Path $env:LOCALAPPDATA 'Loudnorm\loudnorm.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--exit-after','30' -PassThru `
+            -RedirectStandardOutput "$out/windows.out.log" -RedirectStandardError "$out/windows.log"
+          Start-Sleep -Seconds 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$out/screenshot-windows.png")
+          $p.WaitForExit()
+          "exit=$($p.ExitCode)" | Add-Content "$out/windows.log"
+          Get-Content "$out/windows.out.log", "$out/windows.log"
+          if ($p.ExitCode -ne 0) { throw "app exit code $($p.ExitCode)" }
+          if (-not (Select-String -Path "$out/windows.log" -Pattern 'first frame after' -Quiet)) { throw 'no first frame' }
+          $engine = (Select-String -Path "$out/windows.log" -Pattern 'engine ok: ffmpeg 9.1 at').Line
+          if (-not $engine) { throw 'engine not found or broken' }
+          if ($engine.Contains('\\?\')) { throw "verbatim \\?\ prefix in: $engine" }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: app-windows
+          retention-days: 14
+          path: |
+            target/packages/*.exe
+            target/app-out/
