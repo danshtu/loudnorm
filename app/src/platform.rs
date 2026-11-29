@@ -105,7 +105,8 @@ fn resolve_engine(searched: &[PathBuf]) -> EnginePaths {
 /// The per-user data directory (instance lock, crash journal), named after
 /// the identity of D-11. `None` if the platform has no home directory.
 pub fn data_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("io.github", "danshtu", "loudnorm")
+    let [qualifier, organization, application] = loudnorm_core::settings::PROJECT_ID;
+    directories::ProjectDirs::from(qualifier, organization, application)
         .map(|d| d.data_dir().to_owned())
 }
 

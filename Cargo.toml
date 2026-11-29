@@ -10,6 +10,10 @@ version = "0.1.0"
 # Placeholder; the owner picks the real licence later.
 license = "LicenseRef-Loudnorm-Proprietary"
 
+[profile.release]
+# Smaller binaries (the app is about 45 MB unstripped on Linux).
+strip = true
+
 [workspace.lints.rust]
 unsafe_code = "warn"
 
