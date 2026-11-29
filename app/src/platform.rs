@@ -45,14 +45,19 @@ fn exe_name(name: &str) -> String {
 ///   `usr/lib`, which breaks the static engine).
 /// - Development builds also try `engine/bin/<triple>/` of the repository,
 ///   where `cargo xtask fetch-engine` installs them.
+///
+/// On Linux the binary's own directory is never searched: for the `.deb`
+/// that is `/usr/bin`, and a damaged install must show the engine error
+/// rather than run the distro's ffmpeg (handoff decision 1).
 pub fn engine_dirs(exe: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = exe.parent() {
         if cfg!(target_os = "linux") {
             dirs.push(dir.join("../lib").join(MAIN_BINARY));
             dirs.push(dir.join("../libexec").join(MAIN_BINARY));
+        } else {
+            dirs.push(dir.to_owned());
         }
-        dirs.push(dir.to_owned());
     }
     if cfg!(debug_assertions)
         && let Some(triple) = host_triple()
@@ -328,7 +333,9 @@ mod tests {
             assert_eq!(dirs[0], PathBuf::from("/opt/app/bin/../lib/loudnorm"));
             // AppImage: $APPDIR/usr/libexec/loudnorm/ffmpeg.
             assert_eq!(dirs[1], PathBuf::from("/opt/app/bin/../libexec/loudnorm"));
-            assert_eq!(dirs[2], PathBuf::from("/opt/app/bin"));
+            // Never next to the binary (/usr/bin): no distro ffmpeg.
+            assert!(!dirs.contains(&PathBuf::from("/opt/app/bin")));
+            assert_eq!(dirs.len(), if cfg!(debug_assertions) { 3 } else { 2 });
         } else {
             // macOS Contents/MacOS and the Windows install dir.
             assert_eq!(dirs[0], PathBuf::from("/opt/app/bin"));
