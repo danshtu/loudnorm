@@ -21,8 +21,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PACKAGER_VERSION: 0.11.8
   OUT: target/app-out
-  # A stripped binary without changing the workspace profile.
-  BUILD: cargo build --release -p loudnorm-app --locked --config profile.release.strip=true
+  # The workspace release profile strips the binary.
+  BUILD: cargo build --release -p loudnorm-app --locked
 
 defaults:
   run:
