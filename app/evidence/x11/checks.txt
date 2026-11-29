@@ -1,0 +1,29 @@
+PASS engine found in the package layout
+PASS defaults note dismissal saved
+PASS 7 paths delivered
+PASS exact path: tést 音楽 file (1).wav
+PASS exact path: Ünïcödé — 日本語 mix.flac
+PASS exact path: привет мир.ogg
+PASS exact path: space & quote's [x].mp3
+PASS exact path: broken.wav
+PASS exact path: notes.txt
+PASS exact path: a folder
+PASS 5 queued, 2 rejected
+PASS corrupt file: Can't read this file
+PASS 4 done
+PASS summary 4 of 5 done, 1 failed
+PASS 4 outputs next to the originals
+PASS outputs at -14 +-0.5 LU
+PASS originals unchanged
+PASS reveal logged
+PASS file manager asked to select the exact file
+PASS drop again: not queued twice
+PASS duplicates highlighted
+PASS close asked while busy
+PASS Keep working kept the app
+PASS Cancel files and close
+PASS queue closed cleanly
+PASS app exited with 0
+PASS no partial files left
+PASS no output for the cancelled file
+PASS journal has no leftovers

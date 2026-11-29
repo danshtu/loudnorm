@@ -1,0 +1,19 @@
+[      0 ms INFO  loudnorm] Loudnorm 0.1.0 on linux x86_64
+STARTUP backend=wayland (compositor has wl_seat)
+[      0 ms INFO  loudnorm::backend] engine: ffmpeg /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffmpeg (found=true, searched ["/tmp/ln-wl/app/squashfs-root/usr/bin/../lib/loudnorm", "/tmp/ln-wl/app/squashfs-root/usr/bin/../libexec/loudnorm", "/tmp/ln-wl/app/squashfs-root/usr/bin"])
+[      0 ms INFO  loudnorm::backend] journal /tmp/ln-wl/data/loudnorm/journal.json: swept killed=[] deleted=[] errors=[]
+[      4 ms WARN  gpui::text_system] failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+[      4 ms WARN  gpui_component::theme::mono_font] Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+[     93 ms INFO  loudnorm::views] appearance Light
+[     95 ms INFO  loudnorm::views] engine ok: ffmpeg 9.1 at /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffmpeg, ffprobe 9.1 at /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffprobe
+[     95 ms INFO  loudnorm::backend] queue: 2 workers
+[     95 ms INFO  loudnorm::views] first frame after 95 ms; gpu Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+[     95 ms INFO  loudnorm::views] reduced_motion=true (software renderer: llvmpipe (LLVM 23.1.4, 256 bits))
+[    114 ms INFO  loudnorm::views] appearance Dark
+[    115 ms INFO  loudnorm::views] appearance Dark
+[  15567 ms INFO  loudnorm::autosave] settings saved
+[  23285 ms INFO  loudnorm::autosave] settings saved
+[  24416 ms INFO  loudnorm::autosave] settings saved
+[  49026 ms INFO  loudnorm::views] close requested, busy=0
+[  49030 ms INFO  loudnorm::views] queue closed, clean=true
+[  49030 ms INFO  loudnorm] last window closed, quitting

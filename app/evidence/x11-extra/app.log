@@ -1,0 +1,62 @@
+[      0 ms INFO  loudnorm] Loudnorm 0.1.0 on linux x86_64
+STARTUP backend=x11 (WAYLAND_DISPLAY not set)
+[      0 ms INFO  loudnorm::backend] engine: ffmpeg ~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/engine/bin/x86_64-unknown-linux-gnu/ffmpeg (found=true, searched ["~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/target/debug/../lib/loudnorm", "~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/target/debug/../libexec/loudnorm", "~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/target/debug", "~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/app/../engine/bin/x86_64-unknown-linux-gnu"])
+[      0 ms INFO  loudnorm::backend] journal /tmp/ln-x2/data/loudnorm/journal.json: swept killed=[] deleted=[] errors=[]
+[     15 ms ERROR gpui_linux::linux::x11::client] Found no xinput mouse pointers.
+[     22 ms WARN  gpui::text_system] failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+[     22 ms WARN  gpui_component::theme::mono_font] Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+[    307 ms INFO  loudnorm::views] appearance Light
+[    308 ms INFO  loudnorm::views] first frame after 308 ms; gpu Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+[    308 ms INFO  loudnorm::views] reduced_motion=true (software renderer: llvmpipe (LLVM 23.1.4, 256 bits))
+[    331 ms INFO  loudnorm::views] engine ok: ffmpeg 9.1 at ~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/engine/bin/x86_64-unknown-linux-gnu/ffmpeg, ffprobe 9.1 at ~/.paseo/worktrees/1bo6qpme/loudnorm-p5-interface/engine/bin/x86_64-unknown-linux-gnu/ffprobe
+[    331 ms INFO  loudnorm::backend] queue: 2 workers
+[    332 ms INFO  loudnorm::views] appearance Light
+[   8772 ms INFO  loudnorm::views] drop: 1 paths
+[   8772 ms INFO  loudnorm::views] drop path="/tmp/ln-x2/in/three.wav" exists=true is_file=true
+[   8772 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[   8780 ms INFO  loudnorm::views] row 1 queued "/tmp/ln-x2/in/three.wav"
+[  21091 ms INFO  loudnorm::views] drop: 1 paths
+[  21091 ms INFO  loudnorm::views] drop path="/tmp/ln-x2/in/two.flac" exists=true is_file=true
+[  21091 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[  21091 ms INFO  loudnorm::views] row 2 queued "/tmp/ln-x2/in/two.flac"
+[  38321 ms INFO  loudnorm::views] drop: 1 paths
+[  38322 ms INFO  loudnorm::views] drop path="/tmp/ln-x2/in/один.wav" exists=true is_file=true
+[  38322 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[  38322 ms INFO  loudnorm::views] row 3 queued "/tmp/ln-x2/in/один.wav"
+[  58468 ms INFO  loudnorm::views] drop: 1 paths
+[  58468 ms INFO  loudnorm::views] drop path="/tmp/ln-x2/in/long.flac" exists=true is_file=true
+[  58468 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[  58468 ms INFO  loudnorm::views] row 4 queued "/tmp/ln-x2/in/long.flac"
+[  95892 ms INFO  loudnorm::views::main_screen] start pressed
+[  95892 ms INFO  loudnorm::views] Measuring { id: JobId(1) }
+[  95892 ms INFO  loudnorm::views] Measuring { id: JobId(2) }
+[  96393 ms INFO  loudnorm::views] row 2 done before=-20.71 after=-14.00 tp=-3.61 estimate=false limited=false output="/tmp/ln-x2/in/two_loud.flac" warnings=[]
+[  96393 ms INFO  loudnorm::views] Measuring { id: JobId(3) }
+[  96393 ms INFO  loudnorm::views] row 3 done before=-20.71 after=-14.00 tp=-3.61 estimate=false limited=false output="/tmp/ln-x2/in/один_loud.wav" warnings=[]
+[  96393 ms INFO  loudnorm::views] Measuring { id: JobId(4) }
+[  96893 ms INFO  loudnorm::views] row 1 done before=-23.05 after=-14.00 tp=-13.95 estimate=false limited=false output="/tmp/ln-x2/in/three_loud.wav" warnings=[]
+[  99089 ms INFO  loudnorm::views::rows] cancel row 4
+[  99090 ms INFO  loudnorm::views] Cancelled { id: JobId(4) }
+[  99090 ms INFO  loudnorm::views] batch finished: 3 of 4 done, 1 cancelled
+[ 109299 ms INFO  loudnorm::views::rows] retry row 4: queued=true
+[ 109299 ms INFO  loudnorm::views] row 4 queued "/tmp/ln-x2/in/long.flac"
+[ 109299 ms INFO  loudnorm::views] Measuring { id: JobId(4) }
+[ 112004 ms INFO  loudnorm::views::main_screen] cancel all
+[ 112016 ms INFO  loudnorm::views] Cancelled { id: JobId(4) }
+[ 112016 ms INFO  loudnorm::views] batch finished: 3 of 4 done, 1 cancelled
+[ 114199 ms INFO  loudnorm::views::main_screen] open folder "/tmp/ln-x2/in"
+[ 126156 ms INFO  loudnorm::views::main_screen] clear completed
+[ 126156 ms INFO  loudnorm::views] Cleared { ids: [JobId(1), JobId(2), JobId(3), JobId(4)] }
+[ 178839 ms INFO  loudnorm::views::settings_screen] save folder "/tmp/ln-x2/out"
+[ 179240 ms INFO  loudnorm::autosave] settings saved
+[ 193522 ms INFO  loudnorm::views] drop: 1 paths
+[ 193522 ms INFO  loudnorm::views] drop path="/tmp/ln-x2/in/two.flac" exists=true is_file=true
+[ 193522 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[ 193523 ms INFO  loudnorm::views] row 5 queued "/tmp/ln-x2/in/two.flac"
+[ 200220 ms INFO  loudnorm::views::main_screen] start pressed
+[ 200221 ms INFO  loudnorm::views] Measuring { id: JobId(5) }
+[ 200721 ms INFO  loudnorm::views] row 5 done before=-20.71 after=-14.00 tp=-3.61 estimate=false limited=false output="/tmp/ln-x2/out/two_loud.flac" warnings=[]
+[ 200721 ms INFO  loudnorm::views] batch finished: 1 of 1 done
+[ 209357 ms INFO  loudnorm::views] close requested, busy=0
+[ 209363 ms INFO  loudnorm::views] queue closed, clean=true
+[ 209363 ms INFO  loudnorm] last window closed, quitting

@@ -1,0 +1,56 @@
+[      0 ms INFO  loudnorm] Loudnorm 0.1.0 on linux x86_64
+STARTUP backend=wayland (compositor has wl_seat)
+[      0 ms INFO  loudnorm::backend] engine: ffmpeg /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffmpeg (found=true, searched ["/tmp/ln-wl/app/squashfs-root/usr/bin/../lib/loudnorm", "/tmp/ln-wl/app/squashfs-root/usr/bin/../libexec/loudnorm", "/tmp/ln-wl/app/squashfs-root/usr/bin"])
+[      0 ms INFO  loudnorm::backend] journal /tmp/ln-wl/data/loudnorm/journal.json: swept killed=[] deleted=[] errors=[]
+[      4 ms WARN  gpui::text_system] failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+[      4 ms WARN  gpui_component::theme::mono_font] Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+[    130 ms INFO  loudnorm::views] appearance Light
+[    132 ms INFO  loudnorm::views] engine ok: ffmpeg 9.1 at /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffmpeg, ffprobe 9.1 at /tmp/ln-wl/app/squashfs-root/usr/libexec/loudnorm/ffprobe
+[    132 ms INFO  loudnorm::backend] queue: 2 workers
+[    132 ms INFO  loudnorm::views] first frame after 132 ms; gpu Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+[    132 ms INFO  loudnorm::views] reduced_motion=true (software renderer: llvmpipe (LLVM 23.1.4, 256 bits))
+[    627 ms INFO  loudnorm::views] appearance Light
+[    627 ms INFO  loudnorm::views] appearance Light
+[  27515 ms INFO  loudnorm::autosave] settings saved
+[  33212 ms INFO  loudnorm::views] drop: 7 paths
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/a folder" exists=true is_file=false
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/broken.wav" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/notes.txt" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/space & quote's [x].m4a" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/tést 音楽 file (1).wav" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/Ünïcödé — 日本語 mix.flac" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] drop path="/tmp/ln-wl/drop/привет мир.opus" exists=true is_file=true
+[  33212 ms INFO  loudnorm::views] added accepted=5 rejected=2 duplicates=0
+[  33212 ms INFO  loudnorm::views] rejected "/tmp/ln-wl/drop/a folder": Folders can't be added; drop the files inside
+[  33212 ms INFO  loudnorm::views] rejected "/tmp/ln-wl/drop/notes.txt": Not an audio file
+[  33225 ms INFO  loudnorm::views] row 1 queued "/tmp/ln-wl/drop/broken.wav"
+[  33225 ms INFO  loudnorm::views] row 2 queued "/tmp/ln-wl/drop/space & quote's [x].m4a"
+[  33225 ms INFO  loudnorm::views] row 3 queued "/tmp/ln-wl/drop/tést 音楽 file (1).wav"
+[  33225 ms INFO  loudnorm::views] row 4 queued "/tmp/ln-wl/drop/Ünïcödé — 日本語 mix.flac"
+[  33225 ms INFO  loudnorm::views] row 5 queued "/tmp/ln-wl/drop/привет мир.opus"
+[  33225 ms INFO  loudnorm::views] Measuring { id: JobId(1) }
+[  33225 ms INFO  loudnorm::views] Measuring { id: JobId(2) }
+[  33225 ms INFO  loudnorm::views] row 1 failed kind=Unreadable message="Can't read this file" detail="reading the file format failed (exit code Some(1)):\n/tmp/ln-wl/drop/broken.wav: Invalid data found when processing input\n"
+[  33225 ms INFO  loudnorm::views] Measuring { id: JobId(3) }
+[  33725 ms INFO  loudnorm::views] row 2 done before=-21.10 after=-14.00 tp=-3.40 estimate=true limited=false output="/tmp/ln-wl/drop/space & quote's [x]_normalized.m4a" warnings=[]
+[  33725 ms INFO  loudnorm::views] Measuring { id: JobId(4) }
+[  33725 ms INFO  loudnorm::views] row 4 done before=-20.71 after=-14.00 tp=-3.61 estimate=false limited=false output="/tmp/ln-wl/drop/Ünïcödé — 日本語 mix_normalized.flac" warnings=[]
+[  33725 ms INFO  loudnorm::views] Measuring { id: JobId(5) }
+[  34232 ms INFO  loudnorm::views] row 3 done before=-33.05 after=-14.00 tp=-13.95 estimate=false limited=false output="/tmp/ln-wl/drop/tést 音楽 file (1)_normalized.wav" warnings=[]
+[  34232 ms INFO  loudnorm::views] row 5 done before=-20.80 after=-14.00 tp=-4.32 estimate=true limited=false output="/tmp/ln-wl/drop/привет мир_normalized.opus" warnings=[]
+[  34232 ms INFO  loudnorm::views] batch finished: 4 of 5 done, 1 failed
+[  56726 ms INFO  loudnorm::views::rows] reveal "/tmp/ln-wl/drop/tést 音楽 file (1)_normalized.wav"
+[  74641 ms INFO  loudnorm::views] appearance Light
+[ 121235 ms INFO  loudnorm::views] appearance Light
+[ 135744 ms INFO  loudnorm::views] appearance Dark
+[ 163668 ms INFO  loudnorm::views] browse: 1 paths
+[ 163668 ms INFO  loudnorm::views] browse path="/tmp/ln-wl/long/long take.flac" exists=true is_file=true
+[ 163668 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[ 163678 ms INFO  loudnorm::views] row 6 queued "/tmp/ln-wl/long/long take.flac"
+[ 163678 ms INFO  loudnorm::views] Measuring { id: JobId(6) }
+[ 169070 ms INFO  loudnorm::views] close requested, busy=1
+[ 170508 ms INFO  loudnorm::views] close prompt answer=keep working
+[ 179004 ms INFO  loudnorm::views] close requested, busy=1
+[ 180352 ms INFO  loudnorm::views] close prompt answer=cancel files and close
+[ 180358 ms INFO  loudnorm::views] queue closed, clean=true
+[ 180358 ms INFO  loudnorm] last window closed, quitting
