@@ -13,7 +13,7 @@ This build really processes audio. Every output is a new file next to its origin
 
 ## 0. Get the builds
 
-Use the `app-build.yml` run **RUN_URL** (tag `RUN_TAG`). Its artifacts expire 14 days after the run; ask the lead for a new run if they have. On the run page, scroll to **Artifacts** and download:
+Use the green `app-build.yml` run linked in the phase 5 pull request (Actions → "App build", a run started by an `app-build-*` tag). Its artifacts expire 14 days after the run; ask the lead for a new run if they have. On the run page, scroll to **Artifacts** and download:
 
 | OS | Artifact (zip) | File inside |
 |---|---|---|
