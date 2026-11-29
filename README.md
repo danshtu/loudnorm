@@ -19,7 +19,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Merged to `dev`: S, P1 (settings), E (pinned FFmpeg 9.1), P2 (engine), P3 (pipeline), P4 (queue): the no-UI core is complete. UI framework: GPUI (D-12). In progress: P5 (interface).
+Merged to `dev`: S, P1–P4 (core), E (pinned FFmpeg 9.1), P5 (GPUI interface). P5 gate: agent checks pass; owner hand check on macOS and Windows pending (`app/CHECKLIST.md`).
 
 ## Build
 

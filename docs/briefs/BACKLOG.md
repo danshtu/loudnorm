@@ -2,12 +2,15 @@
 
 Non-blocking findings from reviews, each assigned to a later phase. The lead copies each item into that phase's brief. When an item is done, remove it here and point to the PR that did it.
 
-## P5: interface
-- Launch sequence: `instance::acquire` → `InstanceLock::recover` → build the engine `.with_spawn_observer(journal)` → `Queue::with_config(QueueConfig { journal: Some(journal), workers: default_workers() })`. On `InstanceError::Io`, log it and run with `journal: None`. On `AlreadyRunning`, focus the existing window or show a message. Create the queue inside the adapter's tokio runtime, and `close()` it before the runtime ends. (P4)
-- The overwrite-original warning must follow D-35.
-- Use `Settings::sanitized()` in `update_settings` (D-16).
-
 ## P6: hardening
+- **X11 drop completion gaps** (D-43, P5 re-review):
+  - if the 4 KB cut lands inside the *last* URI, the counts are equal and GPUI's truncated last path is kept. Reproduced: 19 files, "1 skipped — File not found" for a file that exists.
+  - with a one-path GPUI list the prefix guard is vacuous.
+  - INCR-sized transfers are untested.
+
+  Fix before the §7 40-file check.
+- **Residual drop gap:** a key event delivered during a drag, then release with no further motion, still loses the drop. Only produced on X11 with XSendEvent. (P5 re-review)
+- **Packaged-engine processing in CI:** macOS and Windows CI only prove launch plus `-version`. The P6 launch check (a tiny real encode) should also run in `app-build.yml`.
 - **Launch check must prove the engine really works** (P5 review): `self_check` passed with an AppImage-rewritten ffmpeg that crashed when processing, and a garbage `ffmpeg` file was run through the ENOEXEC `/bin/sh` fallback, leaving a stray file in the working directory. Verify the binary format (ELF, Mach-O or PE magic) and/or the pinned hash before spawning, and run a tiny real encode (lavfi sine → null) at launch.
 - **Sync IO on the UI thread** at startup (`SettingsStore::load`) and exit (autosave flush). Fine on local disks; move it off the thread if cheap. (P5 review)
 - **Quits that bypass the close prompt:** macOS Dock quit and logout skip it, and GPUI's 200 ms quit timeout may cut `queue.close()` short. (P5)
