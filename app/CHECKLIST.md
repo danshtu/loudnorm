@@ -122,6 +122,18 @@ In Finder / Explorer, open `loudnorm test`, select **all 7 items** (Cmd+A / Ctrl
 | Details in monospace | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | Screenshot | `step05-mac.png` | `step05-win.png` |
 
+## 5b. Keyboard first, then a drag
+
+GPUI 0.3.14 ignored drags right after a key press until the mouse moved over the window; the app works around it. Check it with the pointer kept away from Loudnorm:
+
+1. Click once in Finder / Explorer, then switch to Loudnorm with **Cmd+Tab** / **Alt+Tab** without moving the mouse onto its window.
+2. Press **Tab**, then **Cmd+,** / **Ctrl+,** (Settings opens) and **Esc** (it closes).
+3. Drag one of the audio files from Finder / Explorer straight onto Loudnorm: the drop area lights up while you drag, and the file is added (here, as the same file again: its row lights up and the notice says "1 already in the queue"). Log: `settings closed`, then `drop: 1 paths`.
+
+| | Mac | Windows |
+|---|---|---|
+| Drag works right after the keys | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+
 ## 6. The outputs
 
 1. In `loudnorm test`, each original has a copy next to it with `_normalized` added, for example `tést 音楽 file (1)_normalized.wav`. The originals are unchanged (same size and date).
@@ -169,10 +181,10 @@ Drag the same 7 items in again. Nothing new is queued, the 5 existing rows light
 Open **Settings** (the button, or Cmd+, / Ctrl+,). It is one screen with no tabs and no Save button.
 
 1. Pick **Podcast (−16 LUFS)**. Press **Esc**: back on the main screen, the status line reads **Target: −16 LUFS (Podcast) · …**.
-2. Open Settings again. Pick **Custom** and type `-18.5` in the field: the status line (visible at the bottom) reads **−18.5 LUFS (Custom)**. Type `-99` and click elsewhere: the field shows `-70`, the lowest allowed value.
+2. Open Settings again. Pick **Custom** and type `-18,5` (with a comma) in the field: the field shows `-18.5` and the status line (visible at the bottom) reads **−18.5 LUFS (Custom)**. Type `-99` and click elsewhere: the field shows `-70`, the lowest allowed value.
 3. Click **Advanced**: true peak ceiling and loudness range appear.
-4. **File name → Add a suffix:** type `_loud`. The preview under it reads **Saved as: song_loud.wav**. Clear the field: it says "Enter a suffix", and the last valid suffix stays in use.
-5. **File name → Replace the original:** a warning opens: **"Replace your original files?"**, saying each original is replaced by a re-encoded copy and that cover art, WAV chunks, MP3 ratings and similar data may be lost (D-35). Click **Keep the originals**: "Add a suffix" stays selected.
+4. **File name → Add a suffix:** type `_loud`. The preview under it reads **Saved as: song_loud.wav**. Clear the field: it says "Enter a suffix". Click elsewhere: the field shows `_loud` again, the suffix still in use.
+5. **File name → Replace the original:** a warning opens: **"Replace your original files?"**, saying each original is replaced by a re-encoded copy and that cover art, WAV chunks, MP3 ratings and similar data may be lost (D-35). Press **Enter**: the warning closes and "Add a suffix" stays selected (the safe choice is the default). Open it again and press **Esc**: the same.
 6. **Save location → In a folder:** a folder picker opens; pick any folder. Its path shows, and the status line says **Saving to …**. Switch back to **Next to the original**.
 7. Set everything back: **Streaming**, suffix `_normalized`.
 8. Quit and start again: the settings you left are still there.
@@ -196,15 +208,17 @@ Open **Settings** (the button, or Cmd+, / Ctrl+,). It is one screen with no tabs
 
 1. Drop `long take.flac` from the Desktop. Its row says **Measuring…** with a spinner (or with seconds counting up on a machine without a GPU).
 2. Quit with **Cmd+Q** (macOS) or **Ctrl+Q** (Windows). A prompt asks **"Files are still processing"** with **Cancel files and close** and **Keep working**. Choose **Keep working**: the window stays and the row keeps going.
-3. Now close the window with its **close button** (macOS red button / Windows ×; on Windows also try **Alt+F4**). The same prompt appears. Choose **Cancel files and close**: the app closes within about 3 seconds.
-4. On the Desktop, show hidden files (macOS Finder: Cmd+Shift+. ; Windows Explorer: View → Show → Hidden items). There is **no** `.long take.loudnorm-….partial.flac` file and no `long take_normalized.flac`.
-5. Start the app again, then quit with Cmd+Q / Ctrl+Q while nothing runs: it quits at once, with no prompt.
+3. Right after that, drag `привет мир.ogg` from `loudnorm test` onto Loudnorm: it is accepted (its row lights up if it is still listed; otherwise it is added).
+4. Now close the window with its **close button** (macOS red button / Windows ×; on Windows also try **Alt+F4**). The same prompt appears. Choose **Cancel files and close**: the app closes within about 3 seconds.
+5. On the Desktop, show hidden files (macOS Finder: Cmd+Shift+. ; Windows Explorer: View → Show → Hidden items). There is **no** `.long take.loudnorm-….partial.flac` file and no `long take_normalized.flac`.
+6. Start the app again, then quit with Cmd+Q / Ctrl+Q while nothing runs: it quits at once, with no prompt.
 
 Log lines: `close requested, busy=1`, `close prompt answer=keep working`, `close prompt answer=cancel files and close`, `queue closed, clean=true`.
 
 | | Mac | Windows |
 |---|---|---|
 | Cmd+Q / Ctrl+Q asks; Keep working keeps working | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| A drag right after the prompt is accepted | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | Close button (and Alt+F4) ask; Cancel files and close closes | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | No partial file left | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
 | Quits at once when idle | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
