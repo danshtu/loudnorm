@@ -74,8 +74,11 @@ jobs:
             echo "## deb contents"; dpkg-deb -c "$deb"
             echo "## ldd"; ldd target/release/loudnorm
           } | tee "$OUT/linux-packages.txt"
+          # Grep a file, not a pipe: with pipefail, `grep -q` closing the
+          # pipe early fails the step.
+          dpkg-deb -c "$deb" > "$OUT/deb-contents.txt"
           for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt; do
-            dpkg-deb -c "$deb" | grep -q "usr/lib/loudnorm/$f" || { echo "missing /usr/lib/loudnorm/$f"; exit 1; }
+            grep -q "usr/lib/loudnorm/$f" "$OUT/deb-contents.txt" || { echo "missing /usr/lib/loudnorm/$f"; exit 1; }
           done
           chmod +x "$appimage"
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
@@ -133,7 +136,8 @@ jobs:
           # GPUI needs wl_seat. weston >= 14: headless --fake-seat. weston 13
           # (Ubuntu 24.04) lacks it, so weston runs on its X11 backend inside
           # Xvfb: still no GPU, but with a seat.
-          if weston --help 2>&1 | grep -q -- --fake-seat; then
+          weston --help > "$OUT/weston-help.txt" 2>&1 || true
+          if grep -q -- --fake-seat "$OUT/weston-help.txt"; then
             mode=headless-fake-seat
             weston --backend=headless --fake-seat --renderer=pixman --width=1280 --height=800 \
               --socket=wayland-1 --idle-time=0 > "$OUT/weston.log" 2>&1 &
