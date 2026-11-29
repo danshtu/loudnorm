@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, MaskPattern, NumberInput};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -43,6 +43,44 @@ fn number_text(v: f64) -> String {
     s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
 }
 
+/// Characters a number field accepts while typing.
+fn is_number_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '-' | '−' | '.' | ',')
+}
+
+/// Keeps a number field and its setting in step: typing applies any
+/// parseable value (a decimal comma counts as a dot and is shown as one);
+/// on blur the field shows the value in effect, clamped by `sanitized()`.
+fn watch_number(
+    input: &Entity<InputState>,
+    current: fn(&Settings) -> Option<f64>,
+    apply: fn(&mut Settings, f64),
+    subscriptions: &mut Vec<Subscription>,
+    window: &mut Window,
+    cx: &mut Context<LoudnormApp>,
+) {
+    subscriptions.push(
+        cx.subscribe_in(input, window, move |this, state, e, window, cx| match e {
+            InputEvent::Change => {
+                let text = state.read(cx).value().to_string();
+                let normalized = view_model::normalize_number_text(&text);
+                if normalized != text {
+                    state.update(cx, |st, cx| st.set_value(normalized.clone(), window, cx));
+                }
+                if let Some(v) = view_model::parse_number(&normalized) {
+                    this.update_settings(cx, |s| apply(s, v));
+                }
+            }
+            InputEvent::Blur => {
+                if let Some(v) = current(&this.settings) {
+                    state.update(cx, |st, cx| st.set_value(number_text(v), window, cx));
+                }
+            }
+            _ => {}
+        }),
+    );
+}
+
 impl SettingsForm {
     pub fn new(
         s: &Settings,
@@ -62,6 +100,12 @@ impl SettingsForm {
                       cx: &mut Context<LoudnormApp>| {
             cx.new(|cx| {
                 InputState::new(window, cx)
+                    // Not gpui-kit's number mask: it silently drops a decimal
+                    // comma ("-18,5" became -185). Accept digits, signs and
+                    // either separator; `watch_number` turns the comma into
+                    // a dot as it is typed.
+                    .mask_pattern(MaskPattern::None)
+                    .validate(|text, _| text.chars().all(is_number_char))
                     .step(step)
                     .min(min)
                     .max(max)
@@ -83,70 +127,58 @@ impl SettingsForm {
 
         // Numbers: a parseable draft is applied (clamped by sanitized());
         // on blur the field shows the value in effect.
-        subscriptions.push(
-            cx.subscribe_in(&custom_lufs, window, |this, state, e, window, cx| match e {
-                InputEvent::Change => {
-                    if let Some(v) = view_model::parse_number(&state.read(cx).value())
-                        && matches!(this.settings.target, Target::Custom(_))
-                    {
-                        this.update_settings(cx, |s| s.target = Target::Custom(v));
-                    }
+        watch_number(
+            &custom_lufs,
+            |s| match s.target {
+                Target::Custom(v) => Some(v),
+                _ => None,
+            },
+            |s, v| {
+                if matches!(s.target, Target::Custom(_)) {
+                    s.target = Target::Custom(v);
                 }
-                InputEvent::Blur => {
-                    let v = match this.settings.target {
-                        Target::Custom(v) => v,
-                        _ => return,
-                    };
-                    state.update(cx, |st, cx| st.set_value(number_text(v), window, cx));
-                }
-                _ => {}
-            }),
+            },
+            subscriptions,
+            window,
+            cx,
         );
-        subscriptions.push(cx.subscribe_in(
+        watch_number(
             &true_peak,
+            |s| Some(s.true_peak_dbtp),
+            |s, v| s.true_peak_dbtp = v,
+            subscriptions,
             window,
-            |this, state, e, window, cx| match e {
-                InputEvent::Change => {
-                    if let Some(v) = view_model::parse_number(&state.read(cx).value()) {
-                        this.update_settings(cx, |s| s.true_peak_dbtp = v);
-                    }
-                }
-                InputEvent::Blur => {
-                    let v = this.settings.true_peak_dbtp;
-                    state.update(cx, |st, cx| st.set_value(number_text(v), window, cx));
-                }
-                _ => {}
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
+            cx,
+        );
+        watch_number(
             &loudness_range,
+            |s| Some(s.loudness_range),
+            |s, v| s.loudness_range = v,
+            subscriptions,
+            window,
+            cx,
+        );
+        // The suffix: only a valid draft reaches the settings (D-19); on
+        // blur an invalid draft gives way to the suffix in use, so the
+        // field never shows something other than what is saved.
+        subscriptions.push(cx.subscribe_in(
+            &suffix,
             window,
             |this, state, e, window, cx| match e {
                 InputEvent::Change => {
-                    if let Some(v) = view_model::parse_number(&state.read(cx).value()) {
-                        this.update_settings(cx, |s| s.loudness_range = v);
+                    let draft = state.read(cx).value().to_string();
+                    this.form.suffix_problem = view_model::suffix_problem(&draft);
+                    if this.form.suffix_problem.is_none()
+                        && matches!(this.settings.naming, Naming::Suffix(_))
+                    {
+                        this.update_settings(cx, |s| s.naming = Naming::Suffix(draft));
                     }
+                    cx.notify();
                 }
-                InputEvent::Blur => {
-                    let v = this.settings.loudness_range;
-                    state.update(cx, |st, cx| st.set_value(number_text(v), window, cx));
-                }
+                InputEvent::Blur => this.settle_suffix(window, cx),
                 _ => {}
             },
         ));
-        // The suffix: only a valid draft reaches the settings (D-19).
-        subscriptions.push(cx.subscribe_in(&suffix, window, |this, state, e, _, cx| {
-            if let InputEvent::Change = e {
-                let draft = state.read(cx).value().to_string();
-                this.form.suffix_problem = view_model::suffix_problem(&draft);
-                if this.form.suffix_problem.is_none()
-                    && matches!(this.settings.naming, Naming::Suffix(_))
-                {
-                    this.update_settings(cx, |s| s.naming = Naming::Suffix(draft));
-                }
-                cx.notify();
-            }
-        }));
 
         Self {
             custom_lufs,
@@ -336,6 +368,7 @@ impl LoudnormApp {
                                         DEFAULT_SUFFIX.to_owned()
                                     };
                                     this.update_settings(cx, |s| s.naming = Naming::Suffix(suffix));
+                                    this.settle_suffix(window, cx);
                                 } else {
                                     this.confirm_overwrite(window, cx);
                                 }
@@ -370,8 +403,9 @@ impl LoudnormApp {
             ))
             .child(widgets::field(
                 "When the file already exists",
-                None,
+                view_model::conflict_hint(s).map(SharedString::from),
                 RadioGroup::vertical("conflict")
+                    .disabled(view_model::conflict_unused(s))
                     .child(Radio::new("counter").label(view_model::counter_choice(s)))
                     .child(Radio::new("overwrite").label("Overwrite it"))
                     .child(Radio::new("skip").label("Skip the file"))
@@ -463,7 +497,9 @@ impl LoudnormApp {
         .detach();
     }
 
-    /// "Replace the original" needs the D-35 warning confirmed first.
+    /// "Replace the original" needs the D-35 warning confirmed first. The
+    /// safe choice is the default: Enter and Esc keep the originals; only
+    /// the "Replace originals" button switches the mode.
     fn confirm_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -471,19 +507,58 @@ impl LoudnormApp {
             alert
                 .title(view_model::OVERWRITE_TITLE)
                 .description(view_model::OVERWRITE_WARNING)
-                .confirm()
-                .ok_text(view_model::OVERWRITE_CONFIRM)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep the originals")
-                .on_ok(move |_, _, cx| {
-                    log::info!("overwrite original confirmed");
-                    this.update(cx, |this, cx| {
-                        this.update_settings(cx, |s| s.naming = Naming::OverwriteOriginal);
-                    })
-                    .ok();
+                // Enter (Confirm) only closes the dialog.
+                .on_ok(|_, _, _| {
+                    log::info!("overwrite original: kept the originals");
                     true
                 })
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("keep-originals")
+                                .primary()
+                                .label(view_model::OVERWRITE_KEEP)
+                                .on_click(|_, window, cx| {
+                                    log::info!("overwrite original: kept the originals");
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("replace-originals")
+                                .danger()
+                                .label(view_model::OVERWRITE_CONFIRM)
+                                .on_click(move |_, window, cx| {
+                                    log::info!("overwrite original confirmed");
+                                    this.update(cx, |this, cx| {
+                                        this.update_settings(cx, |s| {
+                                            s.naming = Naming::OverwriteOriginal;
+                                        });
+                                    })
+                                    .ok();
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
         });
+    }
+
+    /// An invalid suffix draft gives way to the suffix in use (on blur, and
+    /// when the screen closes): the field shows what is saved.
+    pub(super) fn settle_suffix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.suffix_problem.take().is_none() {
+            return;
+        }
+        let saved = match &self.settings.naming {
+            Naming::Suffix(x) => x.clone(),
+            Naming::OverwriteOriginal => DEFAULT_SUFFIX.to_owned(),
+        };
+        self.form
+            .suffix
+            .update(cx, |st, cx| st.set_value(saved, window, cx));
+        cx.notify();
     }
 }
 

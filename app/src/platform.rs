@@ -105,6 +105,134 @@ fn resolve_engine(searched: &[PathBuf]) -> EnginePaths {
     }
 }
 
+// ---- X11 drops ------------------------------------------------------------------
+
+/// The X11 window id behind `window`, if it is an X11 window. Captured on the
+/// UI thread at drop time for [`complete_x11_drop`].
+#[cfg(target_os = "linux")]
+pub fn x11_window_id(window: &gpui_kit::Window) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn x11_window_id(_: &gpui_kit::Window) -> Option<u32> {
+    None
+}
+
+/// The complete list of an X11 drop. GPUI (gpui-pre-linux 0.3.14,
+/// `x11/client.rs`) reads only the first 4 KB of the `XDND_DATA` property it
+/// fills on its window, so a drop of many long names loses the rest
+/// silently (40 long Japanese names gave 17 rows). The property stays on the
+/// window; this reads it whole. Runs off the UI thread (an X round trip).
+pub fn complete_x11_drop(gpui_paths: Vec<PathBuf>, x11_window: Option<u32>) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(window) = x11_window {
+        let full = x11_drop::read_uri_list(window).map(|text| parse_uri_list(&text));
+        return complete_drop(gpui_paths, full);
+    }
+    let _ = x11_window;
+    gpui_paths
+}
+
+/// Uses `full` (the whole property) when GPUI's list is a cut-off prefix of
+/// it: every path GPUI got but the last, which may be a truncated line, is
+/// the same. Anything else (a stale or unreadable property) keeps GPUI's.
+fn complete_drop(gpui: Vec<PathBuf>, full: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
+    match full {
+        Some(full)
+            if !gpui.is_empty()
+                && full.len() > gpui.len()
+                && full[..gpui.len().saturating_sub(1)] == gpui[..gpui.len().saturating_sub(1)] =>
+        {
+            log::info!(
+                "X11 drop: GPUI read {} paths, the property holds {}",
+                gpui.len(),
+                full.len()
+            );
+            full
+        }
+        _ => gpui,
+    }
+}
+
+/// The file paths of a `text/uri-list` (RFC 2483): one URI per line,
+/// `#` comments skipped, only `file://` URIs with no host or `localhost`.
+fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let rest = l.strip_prefix("file://")?;
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !rest.starts_with('/') {
+                return None;
+            }
+            percent_decode(rest).map(path_from_bytes)
+        })
+        .collect()
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(not(unix))]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+mod x11_drop {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    /// The whole `XDND_DATA` property of `window`, as text.
+    pub fn read_uri_list(window: u32) -> Option<String> {
+        let (conn, _) = x11rb::connect(None)
+            .map_err(|e| log::warn!("X11 drop: cannot connect: {e}"))
+            .ok()?;
+        let atom = conn
+            .intern_atom(true, b"XDND_DATA")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        if atom == x11rb::NONE {
+            return None;
+        }
+        // Lengths are in 32-bit units: up to 64 MiB.
+        let reply = conn
+            .get_property(false, window, atom, AtomEnum::ANY, 0, 1 << 24)
+            .ok()?
+            .reply()
+            .ok()?;
+        String::from_utf8(reply.value).ok()
+    }
+}
+
 // ---- app data -----------------------------------------------------------------
 
 /// The per-user data directory (instance lock, crash journal), named after
@@ -375,6 +503,40 @@ mod tests {
         let tmp = std::env::temp_dir();
         let paths = resolve_engine(&[tmp]);
         assert!(!paths.ffmpeg.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn parses_uri_lists() {
+        let list = "file:///tmp/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav\r\n\
+                    # a comment\r\n\
+                    file://localhost/tmp/a%20b.flac\r\n\
+                    http://example.com/x.mp3\r\n\
+                    file://otherhost/tmp/c.wav\r\n\r\n";
+        assert_eq!(
+            parse_uri_list(list),
+            vec![
+                PathBuf::from("/tmp/tést 音楽 file (1).wav"),
+                PathBuf::from("/tmp/a b.flac"),
+            ]
+        );
+        assert!(parse_uri_list("file:///tmp/bad%zz.wav").is_empty());
+    }
+
+    #[test]
+    fn a_cut_off_x11_list_is_completed() {
+        let p = |n: u32| PathBuf::from(format!("/tmp/{n}.wav"));
+        let full: Vec<PathBuf> = (0..40).map(p).collect();
+        // GPUI's 17 paths, the last one cut mid-name.
+        let mut cut: Vec<PathBuf> = (0..16).map(p).collect();
+        cut.push(PathBuf::from("/tmp/1"));
+        assert_eq!(complete_drop(cut, Some(full.clone())), full);
+        // Complete already: unchanged.
+        assert_eq!(complete_drop(full.clone(), Some(full.clone())), full);
+        // A stale property from another drag: GPUI's list wins.
+        let other: Vec<PathBuf> = (100..140).map(p).collect();
+        let mine = vec![p(1), p(2)];
+        assert_eq!(complete_drop(mine.clone(), Some(other)), mine);
+        assert_eq!(complete_drop(mine.clone(), None), mine);
     }
 
     #[test]

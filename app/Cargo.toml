@@ -35,6 +35,11 @@ directories = "6.0.0"
 # connects (GPUI panics without one). The version GPUI already pulls in.
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "=0.31.15"
+# X11 drops: GPUI reads only the first 4 KB of the dropped URI list; the app
+# reads the rest from the same window property (platform::x11_drop). Both
+# are the versions GPUI already uses.
+x11rb = "0.13.2"
+raw-window-handle = "0.6.2"
 
 [dev-dependencies]
 # Headless GPUI window tests (the drop-after-key-press regression test).

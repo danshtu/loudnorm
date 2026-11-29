@@ -32,6 +32,8 @@ pub const OVERWRITE_WARNING: &str = "Each original will be replaced by a re-enco
      non-audio data may be lost, and ID3 2.3 tags become ID3 2.4. Lossy originals (MP3, AAC, \
      Ogg, Opus, WMA) go through one more generation of encoding. This can't be undone.";
 pub const OVERWRITE_CONFIRM: &str = "Replace originals";
+/// The safe default of that warning.
+pub const OVERWRITE_KEEP: &str = "Keep the originals";
 
 /// The one-time note explaining the defaults (§4.1).
 pub const DEFAULTS_NOTE: &str = "Files are made as loud as typical streaming (−14 LUFS) with \
@@ -497,6 +499,17 @@ impl ViewModel {
     }
 }
 
+/// Rows that would be lost by closing now: running ones, and waiting ones
+/// unless a broken engine holds them back for good (D-41). Zero means the
+/// app quits without asking.
+pub fn rows_still_to_run(s: &Summary, engine_broken: bool) -> usize {
+    if engine_broken {
+        s.active
+    } else {
+        s.active + s.waiting
+    }
+}
+
 /// "3 of 5 done, 1 failed", plus cancelled and skipped counts when non-zero.
 pub fn summary_text(s: &Summary) -> String {
     let mut text = format!("{} of {} done", s.done, s.total);
@@ -658,6 +671,25 @@ pub fn counter_choice(s: &Settings) -> String {
     format!("Add a number (song{suffix} (2).{ext})")
 }
 
+/// Whether the conflict policy has no effect: replacing originals in the
+/// same format, each output is its own input.
+pub fn conflict_unused(s: &Settings) -> bool {
+    s.naming == Naming::OverwriteOriginal && s.output_format == OutputFormat::SameAsInput
+}
+
+/// The hint under the conflict policy in "replace the original" mode.
+pub fn conflict_hint(s: &Settings) -> Option<&'static str> {
+    match (&s.naming, s.output_format) {
+        (Naming::OverwriteOriginal, OutputFormat::SameAsInput) => {
+            Some("Not used: each file replaces its own original.")
+        }
+        (Naming::OverwriteOriginal, OutputFormat::Lossless) => Some(
+            "Used only for files that are not FLAC: their FLAC copy is a new file next to them.",
+        ),
+        (Naming::Suffix(_), _) => None,
+    }
+}
+
 /// Why `draft` can't be the file name suffix, or `None` if it can. Uses
 /// [`Settings::sanitized`], the one set of rules (D-16, D-19).
 pub fn suffix_problem(draft: &str) -> Option<&'static str> {
@@ -707,6 +739,12 @@ pub fn format_lufs(v: f64) -> String {
 pub fn format_number(v: f64) -> String {
     let s = format_lufs(v);
     s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
+}
+
+/// A number field's text with a decimal comma as a dot and the real minus
+/// sign as an ASCII one (what the field shows after each keystroke).
+pub fn normalize_number_text(text: &str) -> String {
+    text.replace(',', ".").replace(['−', '–'], "-")
 }
 
 /// Parses a number typed by the user: accepts the real minus sign and a
@@ -1148,6 +1186,22 @@ mod tests {
     }
 
     #[test]
+    fn closing_asks_only_for_rows_that_can_still_run() {
+        let s = Summary {
+            total: 4,
+            failed: 1,
+            waiting: 3,
+            ..Summary::default()
+        };
+        assert_eq!(rows_still_to_run(&s, false), 3);
+        // The broken engine holds the waiting rows back: nothing to lose.
+        assert_eq!(rows_still_to_run(&s, true), 0);
+        let running = Summary { active: 1, ..s };
+        assert_eq!(rows_still_to_run(&running, true), 1);
+        assert_eq!(rows_still_to_run(&running, false), 4);
+    }
+
+    #[test]
     fn summary_texts() {
         assert_eq!(summary_text(&summary(5, 3, 1)), "3 of 5 done, 1 failed");
         assert_eq!(summary_text(&summary(1, 0, 0)), "0 of 1 done");
@@ -1386,6 +1440,31 @@ mod tests {
                 ..s
             }
         );
+    }
+
+    #[test]
+    fn conflict_policy_in_overwrite_mode() {
+        let mut s = Settings::default();
+        assert!(!conflict_unused(&s));
+        assert_eq!(conflict_hint(&s), None);
+        s.naming = Naming::OverwriteOriginal;
+        assert!(conflict_unused(&s));
+        assert!(conflict_hint(&s).unwrap().starts_with("Not used"));
+        // Forced FLAC: a non-FLAC original gets a new file next to it,
+        // under the conflict policy (core `name_spec`).
+        s.output_format = OutputFormat::Lossless;
+        assert!(!conflict_unused(&s));
+        assert!(conflict_hint(&s).unwrap().contains("not FLAC"));
+    }
+
+    #[test]
+    fn decimal_comma_is_a_decimal_separator() {
+        assert_eq!(normalize_number_text("-18,5"), "-18.5");
+        assert_eq!(normalize_number_text("−18,5"), "-18.5");
+        assert_eq!(normalize_number_text("-14"), "-14");
+        assert_eq!(parse_number(&normalize_number_text("-18,5")), Some(-18.5));
+        // Never the thousands-separator reading.
+        assert_ne!(parse_number("-18,5"), Some(-185.0));
     }
 
     #[test]

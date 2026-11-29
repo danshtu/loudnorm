@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::{ActiveTheme as _, Theme, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_core::engine::{EngineError, EngineInfo};
@@ -62,6 +62,15 @@ enum EngineState {
     },
 }
 
+/// Files to queue, with the settings in effect when they were dropped.
+struct PendingDrop {
+    paths: Vec<PathBuf>,
+    source: &'static str,
+    /// The X11 window of a drop, to read its whole URI list.
+    x11_window: Option<u32>,
+    snapshot: Arc<Settings>,
+}
+
 pub struct LoudnormApp {
     focus: FocusHandle,
     /// The drop target is one tab stop: Enter or Space opens the picker.
@@ -74,7 +83,7 @@ pub struct LoudnormApp {
     vm: ViewModel,
     /// Drops that arrived before the queue existed (the self-check runs
     /// for a moment at launch).
-    pending_drops: Vec<(Vec<PathBuf>, Arc<Settings>)>,
+    pending_drops: Vec<PendingDrop>,
     drop_notice: Option<DropNotice>,
     notice_generation: u64,
     scroll: ScrollHandle,
@@ -107,7 +116,7 @@ impl LoudnormApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
+        widgets::apply_theme(window, cx);
 
         let store = SettingsStore::at_default_location();
         let loaded = store.load();
@@ -123,7 +132,7 @@ impl LoudnormApp {
 
         let mut subscriptions = vec![cx.observe_window_appearance(window, |_, window, cx| {
             log::info!("appearance {:?}", window.appearance());
-            Theme::sync_system_appearance(Some(window), cx);
+            widgets::apply_theme(window, cx);
         })];
         let form = SettingsForm::new(&settings, &mut subscriptions, window, cx);
 
@@ -236,8 +245,8 @@ impl LoudnormApp {
             }
         })
         .detach();
-        for (paths, snapshot) in std::mem::take(&mut self.pending_drops) {
-            self.add_with(paths, snapshot, window, cx);
+        for drop in std::mem::take(&mut self.pending_drops) {
+            self.add_with(drop, window, cx);
         }
         cx.notify();
     }
@@ -341,64 +350,96 @@ impl LoudnormApp {
     fn add_paths(
         &mut self,
         paths: Vec<PathBuf>,
-        source: &str,
+        source: &'static str,
+        x11_window: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        log::info!("{source}: {} paths", paths.len());
-        for p in &paths {
-            log::info!(
-                "{source} path={:?} exists={} is_file={}",
-                p.display().to_string(),
-                p.exists(),
-                p.is_file()
-            );
-        }
         if paths.is_empty() || self.closing {
             return;
         }
         if matches!(self.engine, EngineState::Broken { .. }) {
             // The engine error replaces the drop target; nothing new starts.
+            log::info!(
+                "{source}: {} paths ignored, the engine is broken",
+                paths.len()
+            );
             return;
         }
-        // Decision 9: the settings in effect now go with these files.
-        let snapshot = Arc::new(self.settings.clone());
+        let drop = PendingDrop {
+            paths,
+            source,
+            x11_window,
+            // Decision 9: the settings in effect now go with these files.
+            snapshot: Arc::new(self.settings.clone()),
+        };
         if self.queue.is_none() {
-            self.pending_drops.push((paths, snapshot));
+            self.pending_drops.push(drop);
             return;
         }
-        self.add_with(paths, snapshot, window, cx);
+        self.add_with(drop, window, cx);
     }
 
-    fn add_with(
-        &mut self,
-        paths: Vec<PathBuf>,
-        snapshot: Arc<Settings>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(queue) = &self.queue else { return };
-        let held = !snapshot.start_on_drop;
-        let result = queue.add(paths, snapshot);
-        log::info!(
-            "added accepted={} rejected={} duplicates={}",
-            result.accepted.len(),
-            result.rejected.len(),
-            result.duplicates.len()
-        );
-        for r in &result.rejected {
+    /// Queues a drop. The file-system checks, the X11 list read and
+    /// `Queue::add` run on the app's runtime, never on the UI thread; the
+    /// result comes back for the notice.
+    fn add_with(&mut self, drop: PendingDrop, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.clone() else {
+            return;
+        };
+        let held = !drop.snapshot.start_on_drop;
+        let adding = self.backend.runtime.spawn_blocking(move || {
+            let PendingDrop {
+                paths,
+                source,
+                x11_window,
+                snapshot,
+            } = drop;
+            log::info!("{source}: {} paths", paths.len());
+            let paths = platform::complete_x11_drop(paths, x11_window);
+            for p in &paths {
+                log::info!(
+                    "{source} path={:?} exists={} is_file={}",
+                    p.display().to_string(),
+                    p.exists(),
+                    p.is_file()
+                );
+            }
+            let result = queue.add(paths, snapshot);
             log::info!(
-                "rejected {:?}: {}",
-                r.path.display().to_string(),
-                r.reason.message()
+                "added accepted={} rejected={} duplicates={}",
+                result.accepted.len(),
+                result.rejected.len(),
+                result.duplicates.len()
             );
-        }
-        if held {
-            self.vm.mark_held(&result.accepted);
-        }
-        self.show_notice(view_model::drop_notice(&result), window, cx);
-        self.screen = Screen::Main;
-        cx.notify();
+            for r in &result.rejected {
+                log::info!(
+                    "rejected {:?}: {}",
+                    r.path.display().to_string(),
+                    r.reason.message()
+                );
+            }
+            result
+        });
+        self.close_settings(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match adding.await {
+                Ok(result) => result,
+                Err(e) => {
+                    log::error!("adding files failed: {e}");
+                    return;
+                }
+            };
+            this.update_in(cx, |this, window, cx| {
+                if held {
+                    this.vm.mark_held(&result.accepted);
+                }
+                this.show_notice(view_model::drop_notice(&result), window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn show_notice(
@@ -437,7 +478,7 @@ impl LoudnormApp {
         cx.spawn_in(window, async move |this, cx| match receiver.await {
             Ok(Ok(Some(paths))) => {
                 this.update_in(cx, |this, window, cx| {
-                    this.add_paths(paths, "browse", window, cx)
+                    this.add_paths(paths, "browse", None, window, cx)
                 })
                 .ok();
             }
@@ -460,6 +501,7 @@ impl LoudnormApp {
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen == Screen::Settings {
+            self.settle_suffix(window, cx);
             self.screen = Screen::Main;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -524,10 +566,10 @@ impl LoudnormApp {
     // ---- closing (§4.4) -------------------------------------------------------
 
     fn busy_count(&self) -> usize {
-        self.queue.as_ref().map_or(0, |q| {
-            let s = q.summary();
-            s.active + s.waiting
-        })
+        let broken = matches!(self.engine, EngineState::Broken { .. });
+        self.queue
+            .as_ref()
+            .map_or(0, |q| view_model::rows_still_to_run(&q.summary(), broken))
     }
 
     /// The window's close request (close button, Alt+F4, the window
@@ -771,7 +813,8 @@ impl Render for LoudnormApp {
             // The whole window is the drop target (§3, §4.1).
             .when(accepts_drops, |d| {
                 d.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                    this.add_paths(paths.paths().to_vec(), "drop", window, cx);
+                    let x11_window = platform::x11_window_id(window);
+                    this.add_paths(paths.paths().to_vec(), "drop", x11_window, window, cx);
                 }))
             })
             // GPUI ignores file drags after a key press; see drop_fix.

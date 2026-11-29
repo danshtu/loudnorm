@@ -1,11 +1,19 @@
 //! Small pieces shared by the screens.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::LoudnormApp;
+
+/// Follows the system light or dark appearance, with a focus ring that
+/// stands out in both. gpui-kit's ring is a mid gray at half opacity, too
+/// faint on the gray settings panels; the theme's blue is used instead.
+pub fn apply_theme(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    Theme::update(cx, |theme| theme.colors.ring = theme.colors.blue);
+}
 
 /// The title bar's Settings / Done button.
 pub fn settings_toggle(on_settings: bool, cx: &mut Context<LoudnormApp>) -> Button {

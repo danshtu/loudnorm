@@ -13,7 +13,7 @@ pub struct AlreadyRunning {
 
 impl AlreadyRunning {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+        super::widgets::apply_theme(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // A drawn frame: the startup watchdog must not fire for this window.

@@ -24,6 +24,7 @@ impl LoudnormApp {
         };
 
         v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .px_4()
@@ -64,21 +65,35 @@ impl LoudnormApp {
                 Some(detail) => d.child(self.engine_error(detail, working, cx)),
                 None => d.child(self.drop_zone(working, window, cx)),
             })
-            .when_some(self.drop_notice.clone(), |d, notice| {
-                d.child(widgets::notice(
-                    "drop-notice",
-                    IconName::Info,
-                    theme.muted_foreground,
-                    notice.title,
-                    notice.lines,
-                    cx.listener(|this, _, _, cx| {
-                        this.drop_notice = None;
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-            })
             .when(working, |d| d.child(self.queue_section(window, cx)))
+            // The drop notice floats over the bottom of the screen, so the
+            // rows never move when it comes and goes.
+            .when_some(self.drop_notice.clone(), |d, notice| {
+                d.child(
+                    div()
+                        .id("drop-notice-layer")
+                        .absolute()
+                        .left_4()
+                        .right_4()
+                        .bottom_3()
+                        .occlude()
+                        .rounded(theme.radius)
+                        .bg(theme.popover)
+                        .shadow_lg()
+                        .child(widgets::notice(
+                            "drop-notice",
+                            IconName::Info,
+                            theme.muted_foreground,
+                            notice.title,
+                            notice.lines,
+                            cx.listener(|this, _, _, cx| {
+                                this.drop_notice = None;
+                                cx.notify();
+                            }),
+                            cx,
+                        )),
+                )
+            })
     }
 
     /// The drop target: the whole window accepts drops, this is where the

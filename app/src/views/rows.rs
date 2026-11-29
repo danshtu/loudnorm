@@ -93,8 +93,18 @@ impl LoudnormApp {
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         });
 
-        let actions = row
+        // Cancel × has a slot of its own at the end of the row, empty once
+        // the file is finished, so the Retry that replaces it never lands
+        // under the pointer (a double click would cancel, then retry).
+        let (cancel, actions): (Vec<_>, Vec<_>) = row
             .actions(engine_broken)
+            .into_iter()
+            .partition(|(action, _)| *action == RowAction::Cancel);
+        let actions = actions
+            .into_iter()
+            .map(|(action, enabled)| self.action_button(row, action, enabled, cx))
+            .collect::<Vec<_>>();
+        let cancel = cancel
             .into_iter()
             .map(|(action, enabled)| self.action_button(row, action, enabled, cx))
             .collect::<Vec<_>>();
@@ -143,7 +153,14 @@ impl LoudnormApp {
                             .child(status)
                             .children(hint),
                     )
-                    .child(h_flex().flex_none().gap_1().children(actions)),
+                    .child(h_flex().flex_none().gap_1().children(actions))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .w(px(24.))
+                            .justify_end()
+                            .children(cancel),
+                    ),
             )
             .children(detail)
     }

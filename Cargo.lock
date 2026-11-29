@@ -4109,8 +4109,10 @@ dependencies = [
  "gpui-pre",
  "log",
  "loudnorm-core",
+ "raw-window-handle",
  "tokio",
  "wayland-client",
+ "x11rb",
 ]
 
 [[package]]
