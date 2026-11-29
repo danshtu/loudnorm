@@ -2,7 +2,7 @@
 
 A small desktop app for Windows, macOS, and Linux that normalizes audio files to a consistent loudness (EBU R128, two-pass FFmpeg `loudnorm`). Drop files on the window; get normalized copies saved next to the originals.
 
-**Stack:** Rust · UI: GPUI or Tauri 2 + Svelte (spike pending) · bundled, pinned LGPL FFmpeg.
+**Stack:** Rust · GPUI (gpui-pre + gpui-kit) · bundled, pinned LGPL FFmpeg 9.1.
 
 ## Branches
 
@@ -19,7 +19,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Merged to `dev`: S, P1 (settings), E (pinned FFmpeg 9.1), P2 (engine), P3 (pipeline), P4 (queue): the no-UI core is complete. Next: P5 (interface), waiting on D-12 (GPUI spike, owner checklist).
+Merged to `dev`: S, P1 (settings), E (pinned FFmpeg 9.1), P2 (engine), P3 (pipeline), P4 (queue): the no-UI core is complete. UI framework: GPUI (D-12). In progress: P5 (interface).
 
 ## Build
 

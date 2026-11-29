@@ -6,61 +6,34 @@ This plan turns `00-agent-handoff.md` (the spec) into a Rust build. It is the **
 
 ---
 
-## 1. Phase 0 result: the stack
+## 1. The stack (Phase 0, final with D-12)
 
 | Layer | Choice | Version policy |
 |---|---|---|
-| Language | Rust, stable channel, edition 2024 | Pinned in `rust-toolchain.toml` |
-| App shell | **Tauri 2** | Latest 2.x at project start, pinned in `Cargo.lock` |
-| Frontend | **Svelte 5 + TypeScript + Vite**, no SvelteKit | Pinned in `package-lock.json` |
+| Language | Rust, stable channel, edition 2024 | Pinned in `rust-toolchain.toml` (D-13) |
+| UI | **GPUI** via the crates.io snapshot **`gpui-pre =0.3.14`** (Zed `f126950`) and **`gpui-kit =0.11.0`** (Longbridge component library). No webview. | Exact `=` pins, so bumps are deliberate (D-12) |
 | Async runtime | `tokio` (process, sync, rt-multi-thread) | Lockfile |
-| Audio engine | **FFmpeg** (`loudnorm` filter, two-pass) plus `ffprobe`, **custom minimal LGPL build**, shipped as Tauri sidecars | Exact FFmpeg release pinned in `engine/engine.lock.toml` with a SHA-256 for each target |
+| Audio engine | **FFmpeg** 9.1 (`loudnorm` measurement, linear-gain apply) plus `ffprobe`. A **custom minimal LGPL build** shipped next to the app binary as separate executables. | Pinned in `engine/engine.lock.toml` with a SHA-256 per target (D-22) |
+| Packaging | `cargo-packager`: `.dmg` on macOS, NSIS `.exe` on Windows, `.deb` and `.AppImage` on Linux. Sidecars go in `Contents/MacOS/`, next to the `.exe`, and in `/usr/lib/loudnorm/` respectively. | Pinned in CI |
+| Notifications | GPUI's built-in `show_system_notification`. `notify-rust` is a fallback only if a platform needs it. | — |
 
 ### Gate check (handoff Phase 0)
 
 | Gate requirement | How the stack meets it |
 |---|---|
-| One stack for all three platforms | Tauri 2 targets Windows (WebView2), macOS (WKWebView), and Linux (WebKitGTK) from one codebase. |
-| File drag-and-drop | Tauri's webview `onDragDropEvent` returns real file-system **paths**, plus enter/over/leave events for hover styling. Browser `File` objects never reach the app, so path handling stays in Rust. |
-| Small, self-contained app | Tauri uses the OS webview, so no Chromium is bundled. The app binary is about 5–10 MB. A minimal audio-only FFmpeg and ffprobe add about 10–20 MB together. A stock FFmpeg would add 80 MB or more. |
-| Decision 1 (bundled, pinned engine; licence fits) | FFmpeg is built from a pinned source tarball in CI with **LGPL-only** options (no `--enable-gpl`, no `--enable-nonfree`) and shipped as a separate executable. The app does not link it, so the app's own licence is unconstrained. The LGPL notice and a source offer go in the bundle. |
+| One stack for all three platforms | GPUI renders with Metal (macOS), DirectX 11 (Windows; WARP without a GPU) and wgpu (Linux, Wayland first, X11 fallback, D-21). Proven by the spike and by Zed 1.0. |
+| File drag-and-drop | OS file drops deliver exact paths through `on_drop`, with a hover state. The spike verified real drags with non-Latin names on macOS (owner), Wayland and X11 (agents). |
+| Small, self-contained app | No webview or runtime to install. The binary is about 20–27 MB (macOS and Windows) and 23–44 MB (Linux, size-optimized or not), the installer about 8 MB, plus about 8 MB of engine. Idle CPU is near 0% and RAM about 70 MB. |
+| Decision 1 (bundled, pinned engine; licence fits) | As built in track E: LGPL-only FFmpeg, run as a separate executable and never linked (D-02, D-03, D-26). |
 
-### Why Tauri 2 + Svelte (the recommendation)
+### 1a. UI spike result (D-12)
 
-- **Modern UI at the lowest cost.** HTML/CSS is the quickest way to get a polished drop zone, animated progress rows, light/dark themes, and accessible controls. Svelte 5 compiles away to small vanilla JS (bundle under 50 KB), and runes (`$state`, `$derived`) fit an event-driven queue view well.
-- **The platform features this spec needs ship as official plugins:**
-  - `tauri-plugin-dialog`: browse for files, the close-confirmation prompt, and the overwrite warning
-  - `tauri-plugin-notification`: the batch-complete notification
-  - `tauri-plugin-opener`: `reveal_item_in_dir`, which selects the exact file in Explorer, Finder, or a Linux file manager
-- **Sidecar bundling and signing are built in.** `bundle.externalBin` ships `ffmpeg` and `ffprobe` per target triple. The bundler code-signs them with the app on macOS and Windows, which covers decision 11's "including the bundled engine".
-- **The release pipeline is solved.** `tauri-apps/tauri-action` builds `.msi`/NSIS, `.dmg`/`.app`, `.AppImage`, and `.deb` from one tagged GitHub Actions matrix.
-- **Core and UI separation (decision 3) is easy to enforce.** All logic lives in a plain Rust library crate with no Tauri dependency. The Tauri crate is a thin adapter.
+The throwaway spike (`spikes/gpui-shell`, PR #5, never merged) tested the five §1a criteria. Its evidence is on branch `track-sp-gpui-spike`: `RESULTS.md`, `owner-results/macos.md` and `evidence/`.
+- **macOS:** the owner ran it by hand and every check passed.
+- **Linux Wayland and X11:** agents verified real cross-client drags, reveal, notifications, the prompt and settings, and an independent reviewer reproduced them.
+- **Windows:** CI only. The app launches on WARP, the installer works and the sidecar is found.
 
-### Frontend alternatives (all workable; swap before Phase 5 if preferred)
-
-| Option | Fit | Why it is not the default |
-|---|---|---|
-| **Tauri 2 + React** (or SolidJS) | Same shell and same core; only the frontend changes. | A larger runtime than Svelte, and no benefit at this app's size. Choose it if the owner's team already works in React. |
-| **GPUI** (Zed's framework; pure Rust, GPU-rendered, Apache-2.0) | No webview. Proven on all three OSes by Zed 1.0. Has native OS file drop (`ExternalPaths`), reveal-in-file-manager, open-file dialogs, and native prompts. `gpui-component` supplies inputs, switches, and selects. | Pre-1.0 and fast-moving. The crates.io release trails Zed `main`, and community forks compete with it. Docs are mostly the source and examples. Packaging (`cargo-packager`), notifications (`notify-rust`), and sidecar signing are DIY. Needs a working GPU driver (Vulkan/wgpu on Linux, DirectX on Windows), which can fail in bare VMs. Being evaluated by the spike in §1a. |
-| **Slint** (pure Rust, native-rendered) | No webview and the smallest footprint. Declarative `.slint` markup. | Licence is GPLv3, a royalty-free licence with attribution, or commercial, so check it fits distribution. Drag-and-drop of OS files, notifications, and reveal-in-folder need extra crates (`notify-rust`, `opener`) and more platform testing. Packaging is DIY with `cargo-packager` or `cargo-bundle`. |
-| **Iced** (pure Rust, Elm-style) | Native-rendered. Window-level file-drop events exist. | Same DIY packaging, notification, and reveal story as Slint, and a less polished default look. |
-| **egui / eframe** | Fastest to prototype, with file drop supported. | Immediate-mode look reads as a dev tool, not a "modern UI". |
-
-If the owner prefers a pure-Rust UI with no webview, **GPUI** is the leading candidate (owner interest, 2026-11-25), ahead of Slint. The core crate is unchanged in every option.
-
-### 1a. UI spike: GPUI vs Tauri (runs alongside Phase 1)
-
-The UI choice only matters from Phase 5, so it is settled by a throwaway spike, not by debate. Build `spikes/gpui-shell` (about one day): one window with a full-window drop zone, three fake queue rows that animate through the row states, a number input and a toggle (from `gpui-component`), a reveal button, a notification, and a close-confirmation prompt. Pin one exact GPUI source: the crates.io `gpui` release, or a specific Zed git commit. Do not mix forks.
-
-GPUI is adopted if **all** of these pass on Windows 11, macOS, and Ubuntu (both Wayland and X11):
-
-1. Dropping files from the system file manager delivers correct paths, including non-Latin names, and the hover state shows.
-2. Reveal selects the exact file, and the notification and close prompt work.
-3. The app launches in a stock VM / CI runner without GPU passthrough, or the failure is limited to a documented, acceptable minimum-hardware requirement.
-4. `cargo-packager` produces an installable `.dmg`, `.msi`/NSIS, and `.AppImage`/`.deb` that bundle the ffmpeg sidecars.
-5. Idle CPU is near zero and binary size is reasonable (record both numbers).
-
-If any check fails, use Tauri 2 + Svelte as in §1. Either way, record the result as D-12.
+The owner waived the remaining manual columns (Windows, plus Linux by hand). Interactive Windows behaviour is therefore first checked by hand at the Phase 5 gate. Tauri 2 + Svelte remains the documented fallback if Phase 5 finds a GPUI defect that can't be worked around.
 
 ---
 
@@ -68,10 +41,10 @@ If any check fails, use Tauri 2 + Svelte as in §1. Either way, record the resul
 
 ```
 loudnorm/
-├── Cargo.toml                  # workspace: crates/*, app/src-tauri, xtask
+├── Cargo.toml                  # workspace: crates/*, app, xtask
 ├── rust-toolchain.toml
 ├── crates/
-│   └── loudnorm-core/          # NO tauri dependency. Phases 1–4 live here.
+│   └── loudnorm-core/          # NO UI dependency. Phases 1–4 live here.
 │       ├── src/
 │       │   ├── lib.rs
 │       │   ├── settings.rs     # Phase 1
@@ -82,13 +55,9 @@ loudnorm/
 │       │   ├── journal.rs      # crash recovery (partial files, orphan engine processes)
 │       │   └── log.rs          # Phase 6: size-capped log
 │       └── tests/              # integration tests; real ffmpeg via LOUDNORM_FFMPEG
-├── app/
-│   ├── src-tauri/              # thin adapter: commands, event channel, plugins, sidecar paths
-│   │   ├── tauri.conf.json
-│   │   ├── capabilities/       # minimal permissions
-│   │   └── binaries/           # ffmpeg-<triple>, ffprobe-<triple> (fetched, git-ignored)
-│   ├── src/                    # Svelte 5 + TS frontend
-│   └── package.json
+├── app/                        # GPUI binary crate `loudnorm` (Phase 5): views, view-model, launch sequence
+│   ├── src/
+│   └── packaging/              # cargo-packager config; sidecars copied from engine/bin/<triple>/
 ├── engine/
 │   ├── engine.lock.toml        # pinned FFmpeg version, artifact URLs, SHA-256 per triple
 │   ├── build-ffmpeg.sh         # minimal LGPL configure flags (one script, all platforms)
@@ -212,17 +181,17 @@ The phase order and gates are unchanged from the handoff. The **Verify by runnin
 | **2. Engine** | `engine/`: `FfmpegEngine`, JSON parsing of the stderr block, `-progress` parsing, the spawner thread, Job Object and PDEATHSIG, and `self_check` (runs `ffmpeg -version` and compares it to the pinned version). `xtask gen-fixtures` generates test tones with ffmpeg `lavfi sine`/`anoisesrc` at known levels. | A tone generated at a known level measures within ±0.1 LU of the expected value. A cancel test proves the ffmpeg PID is gone within 1 s, using `sysinfo`. Runs in CI on all 3 OSes against the pinned build. |
 | **3. Pipeline** | `pipeline.rs`: preflight (input exists and opens for reading; output dir writable, checked by creating and deleting a probe file rather than reading permission bits), probe, measure, normalize, output naming and conflict policy, temp-then-rename, cleanup on every exit path (RAII guard). `errors.rs`: `FailureKind` mapping from `io::ErrorKind` and a stderr classifier. Keep the raw stderr as `detail`. | Output re-measures within ±0.5 LU of the target (D-08). One test per row of handoff §4.4: the fake engine injects disk-full and other failures, and the real engine covers missing, unreadable (chmod 000 / ACL deny), read-only output dir, and empty or corrupt files. A cancel test leaves no `*.partial.*` file. File names with spaces, CJK and emoji characters, and quotes and semicolons pass on all 3 OSes. |
 | **4. Queue** | `queue.rs`: N worker tasks pull from an `async_channel`. A `CancellationToken` per job plus a parent token for cancel-all. Dedupe key is the canonical path among rows not yet cleared. Drop-time rejection: directories and non-allowlisted extensions. Each job captures the settings snapshot at drop time (decision 9). | The fake engine records peak concurrency in an atomic, and the test asserts peak = N and never more than N. Per-job event order is Queued → Measuring → Normalizing (monotonic) → terminal state, exactly once. Repeat the run 200 times with `cargo nextest run --retries 0` and a stress loop on a multi-thread runtime. Concurrency checking: Rust rules out data races at compile time, so the gate also runs the queue tests under **ThreadSanitizer** (nightly, Linux CI job) to catch logic races in `unsafe` or FFI paths. |
-| **5. Interface** | `app/src-tauri`: commands (`add_paths`, `cancel`, `cancel_all`, `retry`, `clear_completed`, `get_settings`, `update_settings`, `reveal`, `open_output_folder`, `dismiss_note`). Core `Event`s are forwarded over a `tauri::ipc::Channel`, which is ordered (decision 6). `app/src`: one Svelte store reduces events into rows, and the components are DropZone, StatusLine, QueueList/QueueRow (all 6 states), SettingsView, and EngineErrorView. Plain CSS with custom properties and `prefers-color-scheme`; no component library. Capabilities are limited to dialog, notification, and the app's own commands. Reveal goes through a Rust command, so the frontend gets no general opener permission. | Unit tests for the store reducer (`vitest`). The section 3 flow is checked by hand on Windows 11, macOS 14+, and Ubuntu LTS (GNOME), with screenshots attached to the phase report. |
+| **5. Interface** | `app/` (GPUI): the launch sequence (instance lock, journal recover, engine, queue), the main window (idle and working), queue rows for every state, the settings screen (autosave, `sanitized()`), drop and browse, reveal, close confirmation, and an app-level engine error view. A view model reduces queue `Event`s into rows; it is pure Rust and unit-tested. UI actions call `Queue` methods (one-way flow, decision 6). `cargo-packager` produces dev packages, built by a `app-build.yml` CI workflow. | View-model unit tests. The handoff §3 flow is checked by hand: macOS by the owner, Linux Wayland and X11 by agents with real drags (as in the spike), and Windows on the owner's VM. The Windows check is the first interactive Windows check (D-12). |
 | **6. Hardening** | Batch notification only when `!window.is_focused()`. The launch `self_check` failure replaces the drop zone with EngineErrorView. Close confirmation handles `WindowEvent::CloseRequested` and macOS `RunEvent::ExitRequested` (Cmd+Q). On confirm, call `queue.shutdown(2 s)` and then exit. Log via `tracing` and `tracing-subscriber` to a size-capped rotating file (`file-rotate`, 2 × 1 MB) in the app's data dir: app version, OS, engine version, and every failure detail. Journal sweep at launch. | Every acceptance check in handoff §7, run on all 3 OSes. The checks include 40 files kept responsive, a 3-hour file with cancel under 1 s, and a force-quit (`kill -9` / Task Manager) mid-batch followed by relaunch: no partials, no orphan ffmpeg. |
-| **7. Release** | `release.yml`: on a `v*` tag, a `tauri-action` matrix runs `xtask fetch-engine` and `verify-engine`, then builds (and signs once accounts exist, D-10). Outputs: NSIS `.exe` + `.msi` (WebView2 bootstrapper embedded), `.dmg` per arch (sidecars signed with the hardened runtime, then notarized), `.AppImage` + `.deb`. The draft GitHub release is created **unpublished**. | Install on clean VMs with no developer tools (Windows 11, macOS, Ubuntu and Fedora), then run the single-file acceptance check. The owner publishes (handoff §9). |
+| **7. Release** | `release.yml`: on a `v*` tag, a matrix runs `xtask fetch-engine` and `verify-engine`, then builds with `cargo-packager` (and signs once accounts exist, D-10). Outputs: NSIS `.exe`, a `.dmg` per architecture (sidecars signed with the app, then notarized once signing exists), and `.AppImage` + `.deb`. The draft GitHub release is created **unpublished**. | Install on clean machines with no developer tools (Windows 11, macOS, Ubuntu and Fedora), then run the single-file acceptance check. The owner publishes (handoff §9). |
 
-**Concurrency rule for UI work:** no core call ever blocks the Tauri main thread. Commands are `async`, and the queue runs on its own tokio runtime owned by the adapter.
+**Concurrency rule for UI work:** no core call ever blocks the GPUI main thread. The queue runs on its own tokio runtime owned by the app, and events are forwarded to the UI thread.
 
 ---
 
 ## 6. CI (from Phase 1 on)
 
-`ci.yml` runs on Linux on every push, and on Windows and macOS for pull requests to `dev` (the integration branch) and `master` (the repo is private, so macOS minutes bill at 10× and Windows at 2×; `Swatinem/rust-cache` keeps runs short). It runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo nextest run` (with `xtask fetch-engine` first, so integration tests run against the pinned FFmpeg). It also runs `cargo deny check licenses advisories` to catch GPL or AGPL crates entering the app, plus `npm run check` and `vitest` once the frontend exists. `engine.yml` runs only when `engine/` changes.
+`ci.yml` runs on Linux on every push, and on Windows and macOS for pull requests to `dev` (the integration branch) and `master` (the repo is private, so macOS minutes bill at 10× and Windows at 2×; `Swatinem/rust-cache` keeps runs short). It runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo nextest run` (with `xtask fetch-engine` first, so integration tests run against the pinned FFmpeg). It also runs `cargo deny check licenses advisories` to catch GPL or AGPL crates entering the app. `engine.yml` runs only when `engine/` changes.
 
 ---
 
@@ -240,13 +209,13 @@ Moved to [`decision-log.md`](decision-log.md), the single source of decisions.
 - **App identity:** `loudnorm` (D-11).
 
 **Still open:**
-1. **UI framework:** GPUI or Tauri 2 + Svelte. This is decided by the §1a spike unless the owner picks directly.
-2. **Signing accounts** (when moving past prototypes; costs money, needs approval):
+1. **Signing accounts** (when moving past prototypes; costs money, needs approval):
    - **macOS:** the Apple Developer Program (USD 99/yr) is needed for Developer ID signing and notarization.
    - **Windows:** Azure Trusted Signing or an OV certificate avoids SmartScreen warnings.
 
 ## 9. Open risks
 
-- **Linux webview variance.** WebKitGTK differs between distros, and drag-and-drop under Wayland needs early testing in Phase 5. The AppImage bundles WebKitGTK, so it is about 70 MB or more.
+- **GPUI lineage and churn (D-12).** `gpui-pre` is a weekly snapshot published by one account, and `gpui-kit` ships breaking minors every 1–3 weeks. Stay on the exact pins; bump only deliberately, with the supply-chain diff script from the spike.
+- **Interactive Windows behaviour is unverified** until the Phase 5 gate (the owner waived it for the spike).
 - **Long-file progress.** Formats without a reliable duration (some VBR MP3s without a Xing header) show indeterminate progress. Fall back to bytes read if `duration` is missing.
 - **The FFmpeg build matrix is the longest pole in CI.** Start `engine.yml` in parallel with Phase 1 so Phase 2 isn't blocked.
