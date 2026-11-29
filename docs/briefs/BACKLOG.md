@@ -8,6 +8,9 @@ Non-blocking findings from reviews, each assigned to a later phase. The lead cop
 - Use `Settings::sanitized()` in `update_settings` (D-16).
 
 ## P6: hardening
+- **Launch check must prove the engine really works** (P5 review): `self_check` passed with an AppImage-rewritten ffmpeg that crashed when processing, and a garbage `ffmpeg` file was run through the ENOEXEC `/bin/sh` fallback, leaving a stray file in the working directory. Verify the binary format (ELF, Mach-O or PE magic) and/or the pinned hash before spawning, and run a tiny real encode (lavfi sine → null) at launch.
+- **Sync IO on the UI thread** at startup (`SettingsStore::load`) and exit (autosave flush). Fine on local disks; move it off the thread if cheap. (P5 review)
+- **Quits that bypass the close prompt:** macOS Dock quit and logout skip it, and GPUI's 200 ms quit timeout may cut `queue.close()` short. (P5)
 - Suppress the "batch complete" notification after `EngineBroken` (D-41). `BatchFinished` can still fire right after `EngineBroken` when nothing is waiting. (P4 re-review)
 - Dedupe edge cases: macOS/Windows case-folding treats two distinct files on a case-sensitive volume as duplicates, and on Linux case-insensitive mounts two spellings of one file queue twice. `add` canonicalizes under the state lock, so a hung network mount stalls events. (P4 review)
 - **Overwrite-original is over-cautious on healthy files.** A single decoder error at the end of a file counts as damage. MP3 with trailing zero padding, trailing text or a Lyrics3 tag, and FLAC with trailing zeros or an appended ID3v1 tag, can never be overwritten in place. It fails safe. Tolerate errors confined to the tail. (P3 re-review)
