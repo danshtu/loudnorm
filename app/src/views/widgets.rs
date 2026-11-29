@@ -9,10 +9,25 @@ use super::LoudnormApp;
 
 /// Follows the system light or dark appearance, with a focus ring that
 /// stands out in both. gpui-kit's ring is a mid gray at half opacity, too
-/// faint on the gray settings panels; the theme's blue is used instead.
+/// faint on the gray settings panels; the theme's blue is used instead,
+/// lightened on dark backgrounds.
 pub fn apply_theme(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
-    Theme::update(cx, |theme| theme.colors.ring = theme.colors.blue);
+    Theme::update(cx, |theme| {
+        let blue = theme.colors.blue;
+        // gpui-kit draws the ring at half opacity, which halves it on a
+        // near-black background: a pale blue still shows there.
+        theme.colors.ring = if theme.is_dark() {
+            Hsla {
+                s: 0.9,
+                l: 0.9,
+                a: 1.0,
+                ..blue
+            }
+        } else {
+            blue
+        };
+    });
 }
 
 /// The title bar's Settings / Done button.

@@ -493,6 +493,7 @@ impl LoudnormApp {
 
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen != Screen::Settings {
+            log::info!("settings opened");
             self.screen = Screen::Settings;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -502,6 +503,7 @@ impl LoudnormApp {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen == Screen::Settings {
             self.settle_suffix(window, cx);
+            log::info!("settings closed");
             self.screen = Screen::Main;
             window.focus(&self.focus, cx);
             cx.notify();
