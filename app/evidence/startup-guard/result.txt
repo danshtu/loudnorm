@@ -1,5 +1,0 @@
-PASS A-no-display exit=2: STARTUP_FAILED code=2 no display server: neither WAYLAND_DISPLAY nor DISPLAY is set.
-PASS B-no-wayland-socket exit=2: STARTUP_FAILED code=2 the Wayland compositor is unusable (cannot connect to /tmp/tmp.yZuquwwqzB/run/does-not-exist: No such file or directory (os error 2)) and 
-PASS C-wayland-no-seat exit=2: [      0 ms ERROR loudnorm::platform] startup failed (exit 2): the Wayland compositor is unusable (compositor does not provide wl_seat) and no X11 DISPLAY is se
-PASS D-fallback-to-x11 exit=0: STARTUP backend=x11 fallback: Wayland unusable (compositor does not provide wl_seat)
-PASS E-no-gpu-driver exit=3: STARTUP_FAILED code=3 could not open a window: Failed to create surface: Failed to create surface for any enabled backend: {}. A GPU driver or a software render

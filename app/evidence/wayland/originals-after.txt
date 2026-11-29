@@ -1,5 +1,0 @@
-broken.wav: OK
-'tést 音楽 file (1).wav': OK
-'Ünïcödé — 日本語 mix.flac': OK
-'привет мир.opus': OK
-'space & quote'\''s [x].m4a': OK

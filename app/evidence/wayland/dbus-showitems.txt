@@ -1,5 +1,0 @@
-   ]
-method call time=1795921887.617495 sender=:1.5 -> destination=org.freedesktop.FileManager1 serial=111 path=/org/freedesktop/FileManager1; interface=org.freedesktop.FileManager1; member=ShowItems
-   array [
-      string "file:///tmp/ln-wl/drop/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1)_normalized.wav"
-   ]
