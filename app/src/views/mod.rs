@@ -131,7 +131,9 @@ impl LoudnormApp {
 
         let this = Self {
             focus,
-            drop_focus: cx.focus_handle(),
+            // A tracked handle carries its own tab-stop flag (the element's
+            // `tab_index` only applies to handles the element creates).
+            drop_focus: cx.focus_handle().tab_stop(true),
             screen: Screen::Main,
             backend,
             queue: None,

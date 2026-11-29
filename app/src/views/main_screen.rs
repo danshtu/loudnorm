@@ -94,7 +94,6 @@ impl LoudnormApp {
         let zone = div()
             .id("drop-zone")
             .track_focus(&self.drop_focus)
-            .tab_index(0)
             .flex()
             .items_center()
             .justify_center()
@@ -102,6 +101,7 @@ impl LoudnormApp {
             .border_2()
             .border_dashed()
             .border_color(if focused { theme.ring } else { theme.border })
+            .when(focused, |d| d.bg(theme.muted.opacity(0.5)))
             .cursor_pointer()
             .hover(|s| s.bg(theme.muted.opacity(0.5)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| {

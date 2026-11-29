@@ -644,6 +644,20 @@ pub fn saved_as_preview(s: &Settings) -> String {
     }
 }
 
+/// The "rename with a counter" choice, with an example name that follows
+/// the current suffix and format: "Add a number (song_normalized (2).wav)".
+pub fn counter_choice(s: &Settings) -> String {
+    let ext = match s.output_format {
+        OutputFormat::SameAsInput => "wav",
+        OutputFormat::Lossless => "flac",
+    };
+    let suffix = match &s.naming {
+        Naming::Suffix(suffix) => suffix.as_str(),
+        Naming::OverwriteOriginal => "",
+    };
+    format!("Add a number (song{suffix} (2).{ext})")
+}
+
 /// Why `draft` can't be the file name suffix, or `None` if it can. Uses
 /// [`Settings::sanitized`], the one set of rules (D-16, D-19).
 pub fn suffix_problem(draft: &str) -> Option<&'static str> {
@@ -1294,6 +1308,17 @@ mod tests {
         s.naming = Naming::OverwriteOriginal;
         s.output_format = OutputFormat::SameAsInput;
         assert_eq!(saved_as_preview(&s), "Saved as: song.wav, replacing it");
+    }
+
+    #[test]
+    fn counter_choice_follows_the_naming() {
+        let mut s = Settings::default();
+        assert_eq!(counter_choice(&s), "Add a number (song_normalized (2).wav)");
+        s.naming = Naming::Suffix("_loud".into());
+        s.output_format = OutputFormat::Lossless;
+        assert_eq!(counter_choice(&s), "Add a number (song_loud (2).flac)");
+        s.naming = Naming::OverwriteOriginal;
+        assert_eq!(counter_choice(&s), "Add a number (song (2).flac)");
     }
 
     #[test]

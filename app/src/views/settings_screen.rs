@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
-use gpui_kit::component::radio::RadioGroup;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -372,11 +372,9 @@ impl LoudnormApp {
                 "When the file already exists",
                 None,
                 RadioGroup::vertical("conflict")
-                    .children([
-                        "Add a number (song_normalized (2).wav)",
-                        "Overwrite it",
-                        "Skip the file",
-                    ])
+                    .child(Radio::new("counter").label(view_model::counter_choice(s)))
+                    .child(Radio::new("overwrite").label("Overwrite it"))
+                    .child(Radio::new("skip").label("Skip the file"))
                     .selected_index(Some(match s.on_conflict {
                         Conflict::RenameWithCounter => 0,
                         Conflict::Overwrite => 1,
