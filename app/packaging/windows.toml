@@ -1,0 +1,26 @@
+# cargo-packager config for Windows (NSIS .exe installer), x64.
+# CI copies engine/bin/x86_64-pc-windows-msvc/{ffmpeg,ffprobe}.exe to
+# app/packaging/bin/{ffmpeg,ffprobe}-x86_64-pc-windows-msvc.exe first, then
+# runs, from the repository root:  cargo packager -c app/packaging/windows.toml
+# Paths are relative to this file.
+name = "loudnorm"
+product-name = "Loudnorm"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm"
+description = "Make audio files a consistent loudness"
+authors = ["Loudnorm"]
+category = "Music"
+formats = ["nsis"]
+out-dir = "../../target/packages"
+binaries-dir = "../../target/release"
+binaries = [{ path = "loudnorm", main = true }]
+icons = ["icons/32x32.png", "icons/256x256.png"]
+# The engine lands in the install dir as ffmpeg.exe and ffprobe.exe, next to
+# loudnorm.exe; LICENSES (D-26) next to them.
+external-binaries = ["bin/ffmpeg", "bin/ffprobe"]
+resources = [{ src = "../../engine/LICENSES", target = "LICENSES" }]
+
+[nsis]
+# Per-user install: no admin prompt. The Start-menu shortcut gets the
+# identifier as its AppUserModelID.
+installer-mode = "currentUser"
