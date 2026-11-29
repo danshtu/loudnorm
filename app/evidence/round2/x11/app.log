@@ -1,0 +1,230 @@
+[      0 ms INFO  loudnorm] Loudnorm 0.1.0 on linux x86_64
+STARTUP backend=x11 (WAYLAND_DISPLAY not set)
+[      0 ms INFO  loudnorm::backend] engine: ffmpeg /tmp/tmp.kcuZbHtpzP/squashfs-root/usr/libexec/loudnorm/ffmpeg (found=true, searched ["/tmp/tmp.kcuZbHtpzP/squashfs-root/usr/bin/../lib/loudnorm", "/tmp/tmp.kcuZbHtpzP/squashfs-root/usr/bin/../libexec/loudnorm"])
+[      0 ms INFO  loudnorm::backend] journal /tmp/tmp.kcuZbHtpzP/data/loudnorm/journal.json: swept killed=[] deleted=[] errors=[]
+[     36 ms ERROR gpui_linux::linux::x11::client] Found no xinput mouse pointers.
+[     42 ms WARN  gpui::text_system] failed to load font Font { family: ".SystemUIFont", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+[     42 ms WARN  gpui_component::theme::mono_font] Monospace font "DejaVu Sans Mono" is not installed, using ".SystemUIFont" instead.
+[    170 ms INFO  loudnorm::views] appearance Light
+[    171 ms INFO  loudnorm::views] first frame after 171 ms; gpu Some(GpuSpecs { is_software_emulated: true, device_name: "llvmpipe (LLVM 23.1.4, 256 bits)", driver_name: "llvmpipe", driver_info: "Mesa 26.2.7-arch1.1 (LLVM 23.1.4)" })
+[    171 ms INFO  loudnorm::views] reduced_motion=true (software renderer: llvmpipe (LLVM 23.1.4, 256 bits))
+[    586 ms INFO  loudnorm::views] engine ok: ffmpeg 9.1 at /tmp/tmp.kcuZbHtpzP/squashfs-root/usr/libexec/loudnorm/ffmpeg, ffprobe 9.1 at /tmp/tmp.kcuZbHtpzP/squashfs-root/usr/libexec/loudnorm/ffprobe
+[    586 ms INFO  loudnorm::backend] queue: 2 workers
+[    591 ms INFO  loudnorm::views] appearance Light
+[   4777 ms INFO  loudnorm::autosave] settings saved
+[   6398 ms INFO  loudnorm::views] settings opened
+[   6423 ms INFO  loudnorm::views] settings closed
+[  11021 ms INFO  loudnorm::views] drop: 7 paths
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/a folder" exists=true is_file=false
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/broken.wav" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/notes.txt" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/space & quote's [x].mp3" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/tést 音楽 file (1).wav" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/Ünïcödé — 日本語 mix.flac" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/привет мир.ogg" exists=true is_file=true
+[  11021 ms INFO  loudnorm::views] added accepted=5 rejected=2 duplicates=0
+[  11022 ms INFO  loudnorm::views] rejected "/tmp/tmp.kcuZbHtpzP/drop/a folder": Folders can't be added; drop the files inside
+[  11022 ms INFO  loudnorm::views] rejected "/tmp/tmp.kcuZbHtpzP/drop/notes.txt": Not an audio file
+[  11021 ms INFO  loudnorm::views] row 1 queued "/tmp/tmp.kcuZbHtpzP/drop/broken.wav"
+[  11023 ms INFO  loudnorm::views] row 2 queued "/tmp/tmp.kcuZbHtpzP/drop/space & quote's [x].mp3"
+[  11023 ms INFO  loudnorm::views] row 3 queued "/tmp/tmp.kcuZbHtpzP/drop/tést 音楽 file (1).wav"
+[  11023 ms INFO  loudnorm::views] row 4 queued "/tmp/tmp.kcuZbHtpzP/drop/Ünïcödé — 日本語 mix.flac"
+[  11024 ms INFO  loudnorm::views] row 5 queued "/tmp/tmp.kcuZbHtpzP/drop/привет мир.ogg"
+[  11024 ms INFO  loudnorm::views] Measuring { id: JobId(1) }
+[  11024 ms INFO  loudnorm::views] Measuring { id: JobId(2) }
+[  11524 ms INFO  loudnorm::views] row 1 failed kind=Unreadable message="Can't read this file" detail="reading the file format failed (exit code Some(1)):\n/tmp/tmp.kcuZbHtpzP/drop/broken.wav: Invalid data found when processing input\n"
+[  11524 ms INFO  loudnorm::views] Measuring { id: JobId(3) }
+[  11524 ms INFO  loudnorm::views] row 2 done before=-21.21 after=-14.00 tp=-3.52 estimate=true limited=false output="/tmp/tmp.kcuZbHtpzP/drop/space & quote's [x]_normalized.mp3" warnings=[]
+[  11524 ms INFO  loudnorm::views] Measuring { id: JobId(4) }
+[  11524 ms INFO  loudnorm::views] row 4 done before=-20.71 after=-14.00 tp=-3.61 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/drop/Ünïcödé — 日本語 mix_normalized.flac" warnings=[]
+[  11525 ms INFO  loudnorm::views] Measuring { id: JobId(5) }
+[  12025 ms INFO  loudnorm::views] row 3 done before=-23.05 after=-14.00 tp=-13.95 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/drop/tést 音楽 file (1)_normalized.wav" warnings=[]
+[  12025 ms INFO  loudnorm::views] Verifying { id: JobId(5) }
+[  12025 ms INFO  loudnorm::views] row 5 done before=-21.17 after=-14.21 tp=-3.05 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/drop/привет мир_normalized.ogg" warnings=[]
+[  12025 ms INFO  loudnorm::views] batch finished: 4 of 5 done, 1 failed
+[  23353 ms INFO  loudnorm::views::rows] reveal "/tmp/tmp.kcuZbHtpzP/drop/tést 音楽 file (1)_normalized.wav"
+[  32448 ms INFO  loudnorm::views] drop: 1 paths
+[  32449 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/drop/broken.wav" exists=true is_file=true
+[  32449 ms INFO  loudnorm::views] added accepted=0 rejected=0 duplicates=1
+[  32449 ms INFO  loudnorm::views] Highlight { id: JobId(1) }
+[  44155 ms INFO  loudnorm::views] drop: 14 paths
+[  44155 ms INFO  loudnorm::platform] X11 drop: GPUI read 14 paths, the property holds 40
+[  44155 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号01.wav" exists=true is_file=true
+[  44155 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号02.wav" exists=true is_file=true
+[  44155 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号03.wav" exists=true is_file=true
+[  44155 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号04.wav" exists=true is_file=true
+[  44155 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号05.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号06.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号07.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号08.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号09.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号10.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号11.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号12.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号13.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号14.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号15.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号16.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号17.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号18.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号19.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号20.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号21.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号22.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号23.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号24.wav" exists=true is_file=true
+[  44156 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号25.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号26.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号27.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号28.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号29.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号30.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号31.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号32.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号33.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号34.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号35.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号36.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号37.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号38.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号39.wav" exists=true is_file=true
+[  44157 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号40.wav" exists=true is_file=true
+[  44158 ms INFO  loudnorm::views] row 6 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号01.wav"
+[  44158 ms INFO  loudnorm::views] row 7 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号02.wav"
+[  44158 ms INFO  loudnorm::views] row 8 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号03.wav"
+[  44158 ms INFO  loudnorm::views] row 9 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号04.wav"
+[  44158 ms INFO  loudnorm::views] added accepted=40 rejected=0 duplicates=0
+[  44160 ms INFO  loudnorm::views] row 10 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号05.wav"
+[  44160 ms INFO  loudnorm::views] row 11 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号06.wav"
+[  44160 ms INFO  loudnorm::views] row 12 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号07.wav"
+[  44160 ms INFO  loudnorm::views] row 13 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号08.wav"
+[  44160 ms INFO  loudnorm::views] row 14 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号09.wav"
+[  44160 ms INFO  loudnorm::views] row 15 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号10.wav"
+[  44160 ms INFO  loudnorm::views] row 16 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号11.wav"
+[  44160 ms INFO  loudnorm::views] row 17 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号12.wav"
+[  44160 ms INFO  loudnorm::views] row 18 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号13.wav"
+[  44160 ms INFO  loudnorm::views] row 19 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号14.wav"
+[  44160 ms INFO  loudnorm::views] row 20 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号15.wav"
+[  44160 ms INFO  loudnorm::views] row 21 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号16.wav"
+[  44161 ms INFO  loudnorm::views] row 22 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号17.wav"
+[  44161 ms INFO  loudnorm::views] row 23 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号18.wav"
+[  44161 ms INFO  loudnorm::views] row 24 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号19.wav"
+[  44161 ms INFO  loudnorm::views] row 25 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号20.wav"
+[  44161 ms INFO  loudnorm::views] row 26 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号21.wav"
+[  44161 ms INFO  loudnorm::views] row 27 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号22.wav"
+[  44161 ms INFO  loudnorm::views] row 28 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号23.wav"
+[  44161 ms INFO  loudnorm::views] row 29 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号24.wav"
+[  44161 ms INFO  loudnorm::views] row 30 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号25.wav"
+[  44161 ms INFO  loudnorm::views] row 31 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号26.wav"
+[  44161 ms INFO  loudnorm::views] row 32 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号27.wav"
+[  44161 ms INFO  loudnorm::views] row 33 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号28.wav"
+[  44163 ms INFO  loudnorm::views] row 34 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号29.wav"
+[  44664 ms INFO  loudnorm::views] row 35 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号30.wav"
+[  44664 ms INFO  loudnorm::views] row 36 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号31.wav"
+[  44664 ms INFO  loudnorm::views] row 37 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号32.wav"
+[  44665 ms INFO  loudnorm::views] row 38 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号33.wav"
+[  44665 ms INFO  loudnorm::views] row 39 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号34.wav"
+[  44665 ms INFO  loudnorm::views] row 40 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号35.wav"
+[  44665 ms INFO  loudnorm::views] row 41 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号36.wav"
+[  44665 ms INFO  loudnorm::views] row 42 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号37.wav"
+[  44665 ms INFO  loudnorm::views] row 43 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号38.wav"
+[  44665 ms INFO  loudnorm::views] row 44 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号39.wav"
+[  44665 ms INFO  loudnorm::views] row 45 queued "/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号40.wav"
+[  44665 ms INFO  loudnorm::views] Measuring { id: JobId(6) }
+[  44665 ms INFO  loudnorm::views] Measuring { id: JobId(7) }
+[  44665 ms INFO  loudnorm::views] row 6 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号01_normalized.wav" warnings=[]
+[  44665 ms INFO  loudnorm::views] Measuring { id: JobId(8) }
+[  44665 ms INFO  loudnorm::views] row 7 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号02_normalized.wav" warnings=[]
+[  44665 ms INFO  loudnorm::views] Measuring { id: JobId(9) }
+[  44665 ms INFO  loudnorm::views] row 8 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号03_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(10) }
+[  44666 ms INFO  loudnorm::views] row 9 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号04_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(11) }
+[  44666 ms INFO  loudnorm::views] row 10 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号05_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(12) }
+[  44666 ms INFO  loudnorm::views] row 11 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号06_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(13) }
+[  44666 ms INFO  loudnorm::views] row 12 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号07_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(14) }
+[  44666 ms INFO  loudnorm::views] row 13 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号08_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(15) }
+[  44666 ms INFO  loudnorm::views] row 14 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号09_normalized.wav" warnings=[]
+[  44666 ms INFO  loudnorm::views] Measuring { id: JobId(16) }
+[  44667 ms INFO  loudnorm::views] row 15 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号10_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(17) }
+[  44667 ms INFO  loudnorm::views] row 16 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号11_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(18) }
+[  44667 ms INFO  loudnorm::views] row 17 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号12_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(19) }
+[  44667 ms INFO  loudnorm::views] row 18 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号13_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(20) }
+[  44667 ms INFO  loudnorm::views] row 19 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号14_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(21) }
+[  44667 ms INFO  loudnorm::views] row 21 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号16_normalized.wav" warnings=[]
+[  44667 ms INFO  loudnorm::views] Measuring { id: JobId(22) }
+[  44667 ms INFO  loudnorm::views] row 20 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号15_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(23) }
+[  44668 ms INFO  loudnorm::views] row 22 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号17_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(24) }
+[  44668 ms INFO  loudnorm::views] row 23 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号18_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(25) }
+[  44668 ms INFO  loudnorm::views] row 24 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号19_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(26) }
+[  44668 ms INFO  loudnorm::views] row 25 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号20_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(27) }
+[  44668 ms INFO  loudnorm::views] row 26 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号21_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(28) }
+[  44668 ms INFO  loudnorm::views] row 27 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号22_normalized.wav" warnings=[]
+[  44668 ms INFO  loudnorm::views] Measuring { id: JobId(29) }
+[  44668 ms INFO  loudnorm::views] row 28 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号23_normalized.wav" warnings=[]
+[  44669 ms INFO  loudnorm::views] Measuring { id: JobId(30) }
+[  44669 ms INFO  loudnorm::views] row 29 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号24_normalized.wav" warnings=[]
+[  44669 ms INFO  loudnorm::views] Measuring { id: JobId(31) }
+[  45169 ms INFO  loudnorm::views] row 30 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号25_normalized.wav" warnings=[]
+[  45169 ms INFO  loudnorm::views] Measuring { id: JobId(32) }
+[  45169 ms INFO  loudnorm::views] row 31 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号26_normalized.wav" warnings=[]
+[  45169 ms INFO  loudnorm::views] Measuring { id: JobId(33) }
+[  45169 ms INFO  loudnorm::views] row 32 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号27_normalized.wav" warnings=[]
+[  45170 ms INFO  loudnorm::views] Measuring { id: JobId(34) }
+[  45170 ms INFO  loudnorm::views] row 33 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号28_normalized.wav" warnings=[]
+[  45170 ms INFO  loudnorm::views] Measuring { id: JobId(35) }
+[  45170 ms INFO  loudnorm::views] row 34 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号29_normalized.wav" warnings=[]
+[  45170 ms INFO  loudnorm::views] Measuring { id: JobId(36) }
+[  45170 ms INFO  loudnorm::views] row 35 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号30_normalized.wav" warnings=[]
+[  45170 ms INFO  loudnorm::views] Measuring { id: JobId(37) }
+[  45170 ms INFO  loudnorm::views] row 36 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号31_normalized.wav" warnings=[]
+[  45170 ms INFO  loudnorm::views] Measuring { id: JobId(38) }
+[  45170 ms INFO  loudnorm::views] row 37 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号32_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(39) }
+[  45171 ms INFO  loudnorm::views] row 38 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号33_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(40) }
+[  45171 ms INFO  loudnorm::views] row 39 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号34_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(41) }
+[  45171 ms INFO  loudnorm::views] row 40 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号35_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(42) }
+[  45171 ms INFO  loudnorm::views] row 41 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号36_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(43) }
+[  45171 ms INFO  loudnorm::views] row 42 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号37_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(44) }
+[  45171 ms INFO  loudnorm::views] row 43 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号38_normalized.wav" warnings=[]
+[  45171 ms INFO  loudnorm::views] Measuring { id: JobId(45) }
+[  45171 ms INFO  loudnorm::views] row 44 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号39_normalized.wav" warnings=[]
+[  45172 ms INFO  loudnorm::views] row 45 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号40_normalized.wav" warnings=[]
+[  45172 ms INFO  loudnorm::views] batch finished: 44 of 45 done, 1 failed
+[  54109 ms INFO  loudnorm::views] drop: 1 paths
+[  54109 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/long/long take.flac" exists=true is_file=true
+[  54109 ms INFO  loudnorm::views] row 46 queued "/tmp/tmp.kcuZbHtpzP/long/long take.flac"
+[  54109 ms INFO  loudnorm::views] Measuring { id: JobId(46) }
+[  54109 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[  54632 ms INFO  loudnorm::views] close requested, busy=1
+[  55773 ms INFO  loudnorm::views] close prompt answer=keep working
+[  61440 ms INFO  loudnorm::views] drop: 1 paths
+[  61441 ms INFO  loudnorm::views] drop path="/tmp/tmp.kcuZbHtpzP/long/after prompt.wav" exists=true is_file=true
+[  61441 ms INFO  loudnorm::views] added accepted=1 rejected=0 duplicates=0
+[  61441 ms INFO  loudnorm::views] row 47 queued "/tmp/tmp.kcuZbHtpzP/long/after prompt.wav"
+[  61441 ms INFO  loudnorm::views] Measuring { id: JobId(47) }
+[  61463 ms INFO  loudnorm::views] close requested, busy=2
+[  61941 ms INFO  loudnorm::views] row 47 done before=-21.05 after=-14.00 tp=-11.00 estimate=false limited=false output="/tmp/tmp.kcuZbHtpzP/long/after prompt_normalized.wav" warnings=[]
+[  62479 ms INFO  loudnorm::views] close prompt answer=cancel files and close
+[  62481 ms INFO  loudnorm::views] queue closed, clean=true
+[  62481 ms INFO  loudnorm] last window closed, quitting
