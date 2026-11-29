@@ -1,0 +1,44 @@
+# cargo-packager config for Linux (.deb and .AppImage), x86_64.
+# From the repository root, after `cargo xtask fetch-engine` and
+# `cargo build --release -p loudnorm-app`:
+#   NO_STRIP=1 cargo packager -c app/packaging/linux.toml
+# Paths are relative to this file. NO_STRIP: linuxdeploy's bundled strip
+# fails on newer system libraries (.relr.dyn), as the spike found.
+name = "loudnorm"
+product-name = "Loudnorm"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm"
+description = "Make audio files a consistent loudness"
+authors = ["Loudnorm"]
+category = "Music"
+formats = ["deb", "appimage"]
+out-dir = "../../target/packages"
+binaries-dir = "../../target/release"
+binaries = [{ path = "loudnorm", main = true }]
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png"]
+
+# The engine's licence notices (D-26): <prefix>/lib/loudnorm/LICENSES/.
+resources = [{ src = "../../engine/LICENSES", target = "LICENSES" }]
+
+[deb]
+section = "sound"
+# The engine: /usr/lib/loudnorm/{ffmpeg,ffprobe} (build plan §1), never
+# /usr/bin, where ffmpeg would clash with the distro's package. The app looks
+# there first (app/src/platform.rs).
+files = { "../../engine/bin/x86_64-unknown-linux-gnu/ffmpeg" = "/usr/lib/loudnorm/ffmpeg", "../../engine/bin/x86_64-unknown-linux-gnu/ffprobe" = "/usr/lib/loudnorm/ffprobe" }
+# Linked (ldd): libxcb, libxkbcommon, libxkbcommon-x11. Loaded at runtime by
+# GPUI/wgpu: libwayland-client (Wayland sessions) and EGL or Vulkan. The
+# engine is static (D-23) and needs nothing.
+depends = [
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libwayland-client0",
+    "libegl1 | libvulkan1",
+]
+
+[appimage]
+# The engine: $APPDIR/usr/libexec/loudnorm/. Not usr/lib: linuxdeploy treats
+# every ELF file there as a library and rewrites its rpath, and the rewritten
+# static-pie ffmpeg passes `-version` but segfaults while processing.
+files = { "../../engine/bin/x86_64-unknown-linux-gnu/ffmpeg" = "/usr/libexec/loudnorm/ffmpeg", "../../engine/bin/x86_64-unknown-linux-gnu/ffprobe" = "/usr/libexec/loudnorm/ffprobe" }

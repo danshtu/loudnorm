@@ -198,7 +198,12 @@ mod tests {
             {"codec_type":"audio","codec_name":"vorbis",
              "tags":{"TITLE":"T","R128_TRACK_GAIN":"12"}}],
             "format":{"format_name":"ogg","tags":{"REPLAYGAIN_TRACK_GAIN":"-3 dB","n":5}}}"#;
-        let p = parse(json).unwrap();
+        let mut p = parse(json).unwrap();
+        // The order is serde_json's map order: sorted, or the file's order
+        // when another crate in the build (GPUI, in the app) enables its
+        // `preserve_order` feature. Nothing depends on it.
+        p.stream_tags.sort();
+        p.format_tags.sort();
         assert_eq!(
             p.stream_tags,
             [

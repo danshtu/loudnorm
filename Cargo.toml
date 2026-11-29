@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "app", "xtask"]
 exclude = ["spikes"]
 
 [workspace.package]
@@ -9,6 +9,10 @@ publish = false
 version = "0.1.0"
 # Placeholder; the owner picks the real licence later.
 license = "LicenseRef-Loudnorm-Proprietary"
+
+[profile.release]
+# Drop symbols too (release builds already drop debug info by default).
+strip = true
 
 [workspace.lints.rust]
 unsafe_code = "warn"

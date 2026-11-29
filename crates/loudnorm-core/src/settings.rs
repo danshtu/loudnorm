@@ -86,9 +86,9 @@ const TRUE_PEAK_RANGE: (f64, f64) = (-9.0, 0.0);
 const LOUDNESS_RANGE_RANGE: (f64, f64) = (1.0, 50.0);
 const FORBIDDEN_SUFFIX_CHARS: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 const MAX_SUFFIX_CHARS: usize = 64;
-/// The qualifier, organization and application name that locate the config
-/// directory (decision D-11).
-const PROJECT_ID: [&str; 3] = ["io.github", "danshtu", "loudnorm"];
+/// The qualifier, organization and application name that locate the
+/// per-user directories (decision D-11), for `directories::ProjectDirs`.
+pub const PROJECT_ID: [&str; 3] = ["io.github", "danshtu", "loudnorm"];
 const FILE_NAME: &str = "settings.json";
 const CORRUPT_PREFIX: &str = "settings.corrupt-";
 const MAX_CORRUPT_BACKUPS: usize = 5;

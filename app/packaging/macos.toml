@@ -1,0 +1,29 @@
+# cargo-packager config for macOS (.app inside a .dmg).
+# CI copies engine/bin/<triple>/{ffmpeg,ffprobe} to
+# app/packaging/bin/{ffmpeg,ffprobe}-<triple> first, then runs, from the
+# repository root:  cargo packager -c app/packaging/macos.toml
+# Paths are relative to this file.
+name = "loudnorm"
+product-name = "Loudnorm"
+version = "0.1.0"
+identifier = "io.github.danshtu.loudnorm"
+description = "Make audio files a consistent loudness"
+authors = ["Loudnorm"]
+category = "Music"
+formats = ["dmg"]
+out-dir = "../../target/packages"
+binaries-dir = "../../target/release"
+binaries = [{ path = "loudnorm", main = true }]
+icons = ["icons/512x512.png"]
+# The engine lands in Loudnorm.app/Contents/MacOS/, next to the main binary,
+# so the bundle's signature covers it (handoff decision 11).
+external-binaries = ["bin/ffmpeg", "bin/ffprobe"]
+# Contents/Resources/LICENSES: the engine's licence notices (D-26).
+resources = [{ src = "../../engine/LICENSES", target = "LICENSES" }]
+
+[macos]
+# The spike's minimum; the engine itself needs macOS 11 (D-23).
+minimum-system-version = "13.0"
+# D-10: ad-hoc signature for the bundle and the engine (no paid account).
+# CI retries without this line if ad-hoc signing fails.
+signing-identity = "-"
