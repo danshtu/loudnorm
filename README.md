@@ -20,7 +20,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Merged to `dev`: S, P1–P4 (core), E (pinned FFmpeg 9.1), P5 (GPUI interface). P5 gate: agent checks pass; owner hand check on macOS and Windows pending (`app/CHECKLIST.md`).
+Merged to `dev`: S, P1–P4 (core), E (pinned FFmpeg 9.1), P5 (GPUI interface), P6 (hardening, §7 acceptance in `docs/ACCEPTANCE.md`). Next: P7 (release). Owner hand checks on macOS/Windows pending (`app/CHECKLIST.md`).
 
 ## Build
 
