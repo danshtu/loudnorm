@@ -139,6 +139,10 @@ pub enum FileOutcome {
     EngineBroken(String),
 }
 
+/// Inputs looked up for protection ([`PipelineCtx::prepare_protection`]).
+#[derive(Debug, Clone, Default)]
+pub struct PreparedInputs(Vec<OsString>);
+
 /// Returns the free space, in bytes, of the volume holding a directory.
 pub type FreeSpaceFn = dyn Fn(&Path) -> io::Result<u64> + Send + Sync;
 
@@ -205,6 +209,28 @@ impl PipelineCtx {
         for p in inputs {
             self.reservations.protect(p.as_ref());
         }
+    }
+
+    /// [`PipelineCtx::protect_inputs`] in two steps: this one looks the
+    /// inputs up on disk (resolving symlinks, which can be slow on a network
+    /// mount) and touches no shared state; [`PipelineCtx::protect_prepared`]
+    /// then registers them at once. The queue calls this before taking its
+    /// own lock.
+    pub fn prepare_protection<P: AsRef<Path>>(
+        &self,
+        inputs: impl IntoIterator<Item = P>,
+    ) -> PreparedInputs {
+        PreparedInputs(
+            inputs
+                .into_iter()
+                .map(|p| naming::key(p.as_ref()))
+                .collect(),
+        )
+    }
+
+    /// Registers inputs looked up by [`PipelineCtx::prepare_protection`].
+    pub fn protect_prepared(&self, prepared: PreparedInputs) {
+        self.reservations.protect_keys(prepared.0);
     }
 
     /// Ends a batch: forgets the protected inputs and the output names of
@@ -564,7 +590,16 @@ async fn run_inner(
     cancelled(cancel)?;
 
     let mut warnings = Vec::new();
-    if decode_errors > 0 {
+    // Errors only from data after the end of the audio (padding, a tag)
+    // leave the audio intact (P6).
+    let tail_only = measured.decode_errors > 0 && measured.decode_errors_tail_only;
+    if decode_errors > 0 && tail_only {
+        warnings.push(format!(
+            "{} has {decode_errors} unreadable stretch(es) after the end of its audio \
+             (trailing data such as padding or a tag); the audio itself decoded cleanly",
+            input.display()
+        ));
+    } else if decode_errors > 0 {
         let what = format!(
             "{} has {decode_errors} damaged stretch(es) that the decoder skipped",
             input.display()
@@ -851,6 +886,7 @@ mod tests {
             output_tp: None,
             normalization_type: None,
             decode_errors: 0,
+            decode_errors_tail_only: false,
         }
     }
 

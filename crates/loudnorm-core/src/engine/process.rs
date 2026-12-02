@@ -20,16 +20,48 @@
 //! - **macOS:** there is no OS mechanism. A force-quit app leaves its
 //!   ffmpeg running until it finishes. The crash journal and launch sweep
 //!   (build plan §4, D-07; P3/P6) clean up after it.
+//!
+//! Before any of that, two checks refuse a spawn that could leave an
+//! untracked process or run something that is not a program:
+//!
+//! - **Format** ([`super::exe::check_runnable`]): a file the kernel cannot
+//!   execute (`ENOEXEC`) would be run by `execvp`'s `/bin/sh` fallback.
+//!   Only this OS's native format and `#!` scripts are started.
+//! - **Runtime IO** (Unix): tokio registers the child's pipes with the
+//!   runtime's IO driver *after* the process has started, and panics if the
+//!   runtime has none. The child would then run on, unknown to the journal
+//!   and never killed. The driver is probed first, so such a call fails
+//!   without starting anything.
 
 use std::io;
 
 use tokio::process::{Child, Command};
 
 /// Spawns `cmd` as an engine child. Must be called from inside a tokio
-/// runtime.
+/// runtime with IO enabled.
 pub(crate) async fn spawn(mut cmd: Command) -> io::Result<Child> {
+    // Windows has no shell fallback: CreateProcess refuses a non-PE file.
+    #[cfg(unix)]
+    {
+        super::exe::check_runnable(std::path::Path::new(cmd.as_std().get_program()))?;
+        runtime_has_io()?;
+    }
     cmd.kill_on_drop(true);
     platform::spawn(cmd).await
+}
+
+/// `Err` if the current tokio runtime cannot register pipes (built without
+/// `enable_io`), checked without starting a process.
+#[cfg(unix)]
+fn runtime_has_io() -> io::Result<()> {
+    // Creating a socket pair registers both ends with the IO driver, the
+    // same step that panics for a child's pipes.
+    match std::panic::catch_unwind(tokio::net::UnixStream::pair) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(io::Error::other(
+            "the engine needs a tokio runtime with IO enabled (enable_io)",
+        )),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -63,9 +95,11 @@ mod platform {
                         // Sender is never dropped.
                         for mut req in rx {
                             let _guard = req.handle.enter();
-                            // A panic (for example from a caller's bad
-                            // Command) must not kill the spawner and with it
-                            // every later job: it becomes a spawn error.
+                            // A panic must not kill the spawner and with it
+                            // every later job: it becomes a spawn error. (The
+                            // known cause, a runtime without IO, is refused
+                            // before the request is sent; see the module
+                            // docs.)
                             let result =
                                 std::panic::catch_unwind(AssertUnwindSafe(|| req.cmd.spawn()))
                                     .unwrap_or_else(|_| {
@@ -253,6 +287,46 @@ mod tests {
                 })
         });
         assert!(other.join().unwrap().success());
+    }
+
+    /// A runtime without IO would make tokio panic after the child has
+    /// started, leaving it untracked: the spawn is refused before anything
+    /// starts.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_without_io_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let result = rt.block_on(async {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(format!("touch '{}'", marker.display()));
+            super::spawn(cmd).await
+        });
+        let e = result.expect_err("refused");
+        assert!(e.to_string().contains("enable_io"), "{e}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!marker.exists(), "a process was started");
+    }
+
+    /// A file that is no program is never run through `/bin/sh`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn garbage_is_not_run_by_the_shell_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let garbage = dir.path().join("ffmpeg");
+        std::fs::write(&garbage, "touch stray-file\n").unwrap();
+        std::fs::set_permissions(&garbage, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = tokio::process::Command::new(&garbage);
+        cmd.current_dir(dir.path());
+        let e = super::spawn(cmd).await.expect_err("refused");
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!dir.path().join("stray-file").exists());
     }
 
     /// The PDEATHSIG gotcha: the signal fires when the *thread* that forked

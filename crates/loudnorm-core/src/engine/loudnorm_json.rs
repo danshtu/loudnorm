@@ -54,6 +54,7 @@ pub(crate) fn parse_last(stderr: &str) -> Result<Measurement, JsonError> {
                 _ => None,
             }),
         decode_errors: 0,
+        decode_errors_tail_only: false,
     })
 }
 

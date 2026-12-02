@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
@@ -12,13 +12,18 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::exe::{self, ExeFormat};
 use super::loudnorm_json;
 use super::progress::Progress;
 use super::{
     Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizationType, NormalizeJob,
-    PINNED_FFMPEG_VERSION, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver, count_decode_errors,
-    probe, process,
+    PINNED_FFMPEG_VERSION, PinnedHashes, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver,
+    count_decode_errors, probe, process,
 };
+
+/// How long the launch check's test encode may take. It encodes one second
+/// of audio, which takes well under 100 ms on any machine the app runs on.
+pub const SELF_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ffprobe output larger than this is refused ([`EngineError::Parse`]).
 /// Real files stay far below it, even with large embedded tags.
@@ -27,12 +32,20 @@ pub const STDOUT_MAX: usize = 16 * 1024 * 1024;
 /// One EBU R128 gating block: shorter inputs have no integrated loudness.
 const MIN_MEASURABLE_US: i64 = 400_000;
 
+/// Decoder errors in the last half second of the decoded audio count as
+/// "after the audio" ([`Measurement::decode_errors_tail_only`]).
+const TAIL_WINDOW_US: i64 = 500_000;
+
 /// Runs the pinned FFmpeg binaries as child processes.
 #[derive(Clone)]
 pub struct FfmpegEngine {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
     observer: Option<Arc<dyn SpawnObserver>>,
+    /// Hashes the launch check requires ([`FfmpegEngine::with_pinned_hashes`]).
+    pinned: Option<PinnedHashes>,
+    /// The launch check's test encode limit.
+    self_test_timeout: Duration,
 }
 
 impl std::fmt::Debug for FfmpegEngine {
@@ -41,6 +54,7 @@ impl std::fmt::Debug for FfmpegEngine {
             .field("ffmpeg", &self.ffmpeg)
             .field("ffprobe", &self.ffprobe)
             .field("observer", &self.observer.is_some())
+            .field("pinned", &self.pinned)
             .finish()
     }
 }
@@ -53,7 +67,26 @@ impl FfmpegEngine {
             ffmpeg: ffmpeg.into(),
             ffprobe: ffprobe.into(),
             observer: None,
+            pinned: None,
+            self_test_timeout: SELF_TEST_TIMEOUT,
         }
+    }
+
+    /// Changes the launch check's test-encode limit (tests).
+    #[must_use]
+    pub fn with_self_test_timeout(mut self, limit: Duration) -> Self {
+        self.self_test_timeout = limit;
+        self
+    }
+
+    /// Makes [`Engine::self_check`] require these SHA-256 hashes (usually
+    /// [`super::PINNED_HASHES`]). Without it, the launch check verifies the
+    /// format, the version and a test encode, but not the exact build (macOS,
+    /// where signing changes the binaries; tests with stand-in engines).
+    #[must_use]
+    pub fn with_pinned_hashes(mut self, hashes: PinnedHashes) -> Self {
+        self.pinned = Some(hashes);
+        self
     }
 
     /// Reports every child this engine starts and ends to `observer` (for
@@ -279,6 +312,7 @@ async fn run(
     }
     let mut cmd = Command::new(program);
     cmd.args(args)
+        .env(super::OWNER_ENV, std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -452,7 +486,14 @@ impl Engine for FfmpegEngine {
         let args = measure_args(input, p);
         let observe = self.spawned(&self.ffmpeg, SpawnKind::Measure);
         let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
-        measure_result(f)
+        let decoded_us = f.stdout.as_deref().and_then(last_out_time_us);
+        let mut m = measure_result(f)?;
+        if m.decode_errors > 0 {
+            m.decode_errors_tail_only = self
+                .errors_only_after_audio(input, decoded_us, cancel)
+                .await?;
+        }
+        Ok(m)
     }
 
     async fn normalize(
@@ -491,6 +532,22 @@ impl Engine for FfmpegEngine {
     }
 
     async fn self_check(&self) -> Result<EngineInfo, EngineError> {
+        // 1–2. Format and hash, before anything runs (hashing reads ~20 MB:
+        // off the async threads).
+        let files = [
+            (self.ffmpeg.clone(), self.pinned.map(|p| p.ffmpeg)),
+            (self.ffprobe.clone(), self.pinned.map(|p| p.ffprobe)),
+        ];
+        let formats = tokio::task::spawn_blocking(move || {
+            files
+                .iter()
+                .map(|(path, sha)| verify_file(path, *sha))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .await
+        .map_err(|e| EngineError::Spawn(std::io::Error::other(e)))??;
+
+        // 3. Both run and are the pinned version.
         let ffmpeg_version = version(
             &self.ffmpeg,
             "ffmpeg",
@@ -503,21 +560,183 @@ impl Engine for FfmpegEngine {
             self.spawned(&self.ffprobe, SpawnKind::Version),
         )
         .await?;
-        for found in [&ffmpeg_version, &ffprobe_version] {
-            if found != PINNED_FFMPEG_VERSION {
-                return Err(EngineError::VersionMismatch {
-                    expected: PINNED_FFMPEG_VERSION,
-                    found: found.clone(),
-                });
-            }
-        }
+        check_versions(&[&ffmpeg_version, &ffprobe_version])?;
+
+        // 4. A tiny real encode, through the filters the passes use.
+        let encode_ms = self.test_encode().await?;
+
+        let hash = match self.pinned {
+            Some(p) => format!("SHA-256 matches the pinned {} build", p.target),
+            None => "SHA-256 not checked".to_owned(),
+        };
+        let checks = format!(
+            "format ffmpeg={} ffprobe={}; {hash}; test encode ok in {encode_ms} ms",
+            formats[0].name(),
+            formats[1].name()
+        );
         Ok(EngineInfo {
             ffmpeg_version,
             ffprobe_version,
             ffmpeg: self.ffmpeg.clone(),
             ffprobe: self.ffprobe.clone(),
+            checks,
         })
     }
+}
+
+impl FfmpegEngine {
+    /// After a measure pass that saw decoder errors: decodes `input` again
+    /// up to [`TAIL_WINDOW_US`] before the end of the audio it decoded
+    /// (`decoded_us`), and returns `true` if that stretch has no errors, so
+    /// they all came from data after the audio. The input-side `-t` stops
+    /// the demuxer there, so junk at the end of the file is never read.
+    /// Anything unclear (no decoded length, a short file, a failed run)
+    /// returns `false`, which keeps the cautious behaviour.
+    async fn errors_only_after_audio(
+        &self,
+        input: &Path,
+        decoded_us: Option<i64>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, EngineError> {
+        let Some(decoded_us) = decoded_us.filter(|&us| us > 3 * TAIL_WINDOW_US) else {
+            return Ok(false);
+        };
+        let body_secs = (decoded_us - TAIL_WINDOW_US) as f64 / 1e6;
+        let mut args = os(&["-hide_banner", "-nostdin", "-t"]);
+        args.push(num(body_secs).into());
+        args.push("-i".into());
+        args.push(input.into());
+        args.extend(os(&["-map", "0:a:0", "-f", "null", "-"]));
+        let observe = self.spawned(&self.ffmpeg, SpawnKind::Measure);
+        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
+        Ok(f.status.success() && count_decode_errors(&f.stderr_tail, true) == 0)
+    }
+
+    /// Encodes one second of a generated tone through `volume` and the
+    /// `loudnorm` measurement to the null muxer, within
+    /// [`SELF_TEST_TIMEOUT`]. Returns how long it took, in ms.
+    async fn test_encode(&self) -> Result<u128, EngineError> {
+        let damaged = |problem: String| EngineError::Damaged {
+            path: self.ffmpeg.clone(),
+            problem,
+        };
+        let args = os(&[
+            "-hide_banner",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:sample_rate=48000:duration=1",
+            "-af",
+            "volume=-6dB,loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ]);
+        let started = Instant::now();
+        let cancel = CancellationToken::new();
+        let limit = self.self_test_timeout;
+        let timer = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(limit).await;
+                cancel.cancel();
+            })
+        };
+        let result = run(
+            &self.ffmpeg,
+            &args,
+            Stdout::Tail,
+            Some(&cancel),
+            self.spawned(&self.ffmpeg, SpawnKind::SelfTest),
+        )
+        .await;
+        timer.abort();
+        let finished = match result {
+            Ok(f) => f,
+            Err(EngineError::Cancelled) => {
+                return Err(damaged(format!(
+                    "a 1 s test encode did not finish within {} ms",
+                    limit.as_millis()
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+        judge_test_encode(
+            finished.status.success(),
+            finished.status.code(),
+            &finished.stderr_tail,
+        )
+        .map_err(damaged)?;
+        Ok(started.elapsed().as_millis())
+    }
+}
+
+/// Whether the launch check's test encode worked: a successful exit and a
+/// plausible loudness for the generated tone (about −27 LUFS).
+fn judge_test_encode(success: bool, code: Option<i32>, stderr: &str) -> Result<(), String> {
+    if !success {
+        let how = match code {
+            Some(code) => format!("exit code {code}"),
+            None => "killed by a signal (it crashed)".to_owned(),
+        };
+        return Err(format!("a 1 s test encode failed ({how}):\n{stderr}"));
+    }
+    match loudnorm_json::parse_last(stderr) {
+        Ok(m) if m.input_i.is_finite() && (-40.0..-15.0).contains(&m.input_i) => Ok(()),
+        _ => Err(format!(
+            "a 1 s test encode gave no plausible loudness measurement:\n{stderr}"
+        )),
+    }
+}
+
+/// The pinned version check of the launch check.
+fn check_versions(found: &[&str]) -> Result<(), EngineError> {
+    match found.iter().find(|v| **v != PINNED_FFMPEG_VERSION) {
+        Some(other) => Err(EngineError::VersionMismatch {
+            expected: PINNED_FFMPEG_VERSION,
+            found: (*other).to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The launch check of one binary before it runs: it is an executable of
+/// this OS and, if `sha256` is given, exactly that build.
+fn verify_file(path: &Path, sha256: Option<&str>) -> Result<ExeFormat, EngineError> {
+    let damaged = |problem: String| EngineError::Damaged {
+        path: path.to_owned(),
+        problem,
+    };
+    // Missing or unreadable: the same error a spawn would give.
+    let head = exe::read_head(path).map_err(EngineError::Spawn)?;
+    let native = ExeFormat::native();
+    match exe::detect(&head) {
+        Some(f) if f == native => {}
+        Some(other) => {
+            return Err(damaged(format!(
+                "it is a {} file, not a {} executable",
+                other.name(),
+                native.name()
+            )));
+        }
+        None => {
+            return Err(damaged(format!(
+                "it is not a {} executable ({} bytes)",
+                native.name(),
+                std::fs::metadata(path).map_or(0, |m| m.len())
+            )));
+        }
+    }
+    if let Some(expected) = sha256 {
+        let found = exe::sha256_file(path).map_err(EngineError::Spawn)?;
+        if !found.eq_ignore_ascii_case(expected) {
+            return Err(damaged(format!(
+                "its SHA-256 {found} is not the pinned build's {expected}"
+            )));
+        }
+    }
+    Ok(native)
 }
 
 #[cfg(test)]
@@ -538,6 +757,7 @@ mod tests {
             output_tp: None,
             normalization_type: None,
             decode_errors: 0,
+            decode_errors_tail_only: false,
         }
     }
 
@@ -652,6 +872,35 @@ mod tests {
             Some("n6.0-1")
         );
         assert_eq!(parse_version("ffmpeg", b""), None);
+    }
+
+    #[test]
+    fn launch_check_rules() {
+        assert!(check_versions(&["9.1", "9.1"]).is_ok());
+        match check_versions(&["9.1", "6.1.1"]) {
+            Err(EngineError::VersionMismatch { expected, found }) => {
+                assert_eq!(expected, PINNED_FFMPEG_VERSION);
+                assert_eq!(found, "6.1.1");
+            }
+            other => panic!("{other:?}"),
+        }
+        let json = "[Parsed_loudnorm_1 @ 0x1]\n{\n\"input_i\" : \"-27.05\",\n\
+            \"input_tp\" : \"-21.00\",\n\"input_lra\" : \"0.00\",\n\
+            \"input_thresh\" : \"-37.05\",\n\"output_i\" : \"-14.00\",\n\
+            \"output_tp\" : \"-7.95\",\n\"output_lra\" : \"0.00\",\n\
+            \"output_thresh\" : \"-24.00\",\n\"normalization_type\" : \"linear\",\n\
+            \"target_offset\" : \"0.00\"\n}\n";
+        assert!(judge_test_encode(true, Some(0), json).is_ok());
+        // A crash (the AppImage-rewritten ffmpeg of the P5 review).
+        let e = judge_test_encode(false, None, "").unwrap_err();
+        assert!(e.contains("crashed"), "{e}");
+        let e = judge_test_encode(false, Some(1), "Unknown filter").unwrap_err();
+        assert!(
+            e.contains("exit code 1") && e.contains("Unknown filter"),
+            "{e}"
+        );
+        // Success, but nothing measured.
+        assert!(judge_test_encode(true, Some(0), "").is_err());
     }
 
     #[test]

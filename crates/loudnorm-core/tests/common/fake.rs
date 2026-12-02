@@ -48,6 +48,7 @@ pub fn measurement(i: f64, tp: f64) -> Measurement {
         output_tp: None,
         normalization_type: None,
         decode_errors: 0,
+        decode_errors_tail_only: false,
     }
 }
 
@@ -180,6 +181,7 @@ impl Engine for FakeEngine {
             ffprobe_version: "9.1".into(),
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
+            checks: "fake".into(),
         })
     }
 }

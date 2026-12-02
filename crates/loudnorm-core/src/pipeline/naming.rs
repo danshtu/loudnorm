@@ -64,7 +64,7 @@ impl Drop for Reservation {
 /// The comparison key of `path`: the resolved file if it exists (so a
 /// symlink matches its target), otherwise its resolved directory plus its
 /// name; case-folded where the OS ignores case.
-fn key(path: &Path) -> OsString {
+pub(crate) fn key(path: &Path) -> OsString {
     let resolved = fs::canonicalize(path).ok().or_else(|| {
         let (dir, name) = (path.parent()?, path.file_name()?);
         Some(fs::canonicalize(dir).ok()?.join(name))
@@ -100,6 +100,12 @@ impl Reservations {
     pub fn protect(&self, input: &Path) {
         let key = key(input);
         self.lock().protected.insert(key);
+    }
+
+    /// [`Reservations::protect`] with keys made by [`key`] beforehand, so
+    /// the file system is not touched while a caller's lock is held.
+    pub fn protect_keys(&self, keys: impl IntoIterator<Item = OsString>) {
+        self.lock().protected.extend(keys);
     }
 
     /// Ends a batch: forgets kept outputs and protected inputs. Running jobs

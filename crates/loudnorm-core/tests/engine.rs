@@ -7,12 +7,14 @@
 mod common;
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::Path;
+use std::time::Duration;
 
 use common::{STREAMING, fixtures, ok};
 use loudnorm_core::engine::{
     Engine, EngineError, FfmpegEngine, GainPlan, LoudnormParams, Measurement, NormalizationType,
-    NormalizeJob, PINNED_FFMPEG_VERSION, plan_gain,
+    NormalizeJob, PINNED_FFMPEG_VERSION, PINNED_HASHES, PinnedHashes, plan_gain,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -86,27 +88,125 @@ async fn self_check_accepts_the_pinned_engine() {
     let info = engine.self_check().await.unwrap();
     assert_eq!(info.ffmpeg_version, PINNED_FFMPEG_VERSION);
     assert_eq!(info.ffprobe_version, PINNED_FFMPEG_VERSION);
+    assert!(info.checks.contains("test encode ok"), "{}", info.checks);
+    eprintln!("launch check: {}", info.checks);
 }
 
+/// The launch check with the pinned hashes embedded at build time: the
+/// fetched engine is byte-for-byte the pinned build.
 #[tokio::test]
-async fn self_check_rejects_another_version() {
+async fn self_check_verifies_the_pinned_hashes() {
+    let Some(engine) = common::engine() else {
+        return;
+    };
+    let Some(pinned) = PINNED_HASHES else {
+        panic!("engine.lock.toml has hashes for every target CI builds");
+    };
+    // An engine taken from LOUDNORM_FFMPEG may be a signed copy (macOS
+    // packages), which never matches; the fetched one always does.
+    if std::env::var_os("LOUDNORM_FFMPEG").is_some() {
+        return;
+    }
+    let info = engine
+        .with_pinned_hashes(pinned)
+        .self_check()
+        .await
+        .unwrap();
+    assert!(info.checks.contains("SHA-256 matches"), "{}", info.checks);
+}
+
+/// A copy with one byte appended still runs, but is not the pinned build.
+#[tokio::test]
+async fn self_check_rejects_a_modified_binary() {
+    let Some((ffmpeg, ffprobe)) = common::engine_paths() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir
+        .path()
+        .join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&ffmpeg, &copy).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&copy)
+        .unwrap()
+        .write_all(b"\0")
+        .unwrap();
+    let pinned = PinnedHashes {
+        target: "test",
+        ffmpeg: "0000000000000000000000000000000000000000000000000000000000000000",
+        ffprobe: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let engine = FfmpegEngine::new(&copy, &ffprobe).with_pinned_hashes(pinned);
+    match engine.self_check().await {
+        Err(EngineError::Damaged { path, problem }) => {
+            assert_eq!(path, copy);
+            assert!(problem.contains("SHA-256"), "{problem}");
+        }
+        other => panic!("expected Damaged, got {other:?}"),
+    }
+}
+
+/// A garbage `ffmpeg` (here: shell commands without a `#!` line) is never
+/// run, so it cannot leave a stray file in the working directory as the
+/// ENOEXEC `/bin/sh` fallback did (P5 review). Applies to a `#!` script
+/// too: the launch check wants a native executable.
+#[tokio::test]
+async fn self_check_rejects_files_that_are_no_program() {
     let Some((_, ffprobe)) = common::engine_paths() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let fake = common::fake_program(
+    let garbage = dir
+        .path()
+        .join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&garbage, b"touch stray-file\necho ffmpeg version 9.1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&garbage, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let engine = FfmpegEngine::new(&garbage, &ffprobe);
+    match engine.self_check().await {
+        Err(EngineError::Damaged { problem, .. }) => {
+            assert!(problem.contains("executable"), "{problem}");
+        }
+        other => panic!("expected Damaged, got {other:?}"),
+    }
+    // A normal engine call refuses it as well, before starting anything.
+    let cancel = CancellationToken::new();
+    let r = engine
+        .measure(&dir.path().join("x.wav"), &STREAMING, &cancel)
+        .await;
+    assert!(matches!(r, Err(EngineError::Spawn(_))), "{r:?}");
+    assert!(!dir.path().join("stray-file").exists());
+    assert!(!std::env::current_dir().unwrap().join("stray-file").exists());
+
+    let script = common::fake_program(
         dir.path(),
         "ffmpeg",
-        &common::version_script("ffmpeg", "6.1.1"),
+        &common::version_script("ffmpeg", PINNED_FFMPEG_VERSION),
     );
-    let engine = FfmpegEngine::new(fake, ffprobe);
+    let r = FfmpegEngine::new(script, &ffprobe).self_check().await;
+    assert!(matches!(r, Err(EngineError::Damaged { .. })), "{r:?}");
+}
+
+/// A test encode that does not finish in time fails the launch check, and
+/// its ffmpeg is stopped.
+#[tokio::test]
+async fn self_check_times_out_a_hanging_encode() {
+    let Some(engine) = common::engine() else {
+        return;
+    };
+    let engine = engine.with_self_test_timeout(Duration::from_millis(1));
+    let t0 = std::time::Instant::now();
     match engine.self_check().await {
-        Err(EngineError::VersionMismatch { expected, found }) => {
-            assert_eq!(expected, PINNED_FFMPEG_VERSION);
-            assert_eq!(found, "6.1.1");
+        Err(EngineError::Damaged { problem, .. }) => {
+            assert!(problem.contains("did not finish"), "{problem}");
         }
-        other => panic!("expected VersionMismatch, got {other:?}"),
+        other => panic!("expected Damaged, got {other:?}"),
     }
+    assert!(t0.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]
