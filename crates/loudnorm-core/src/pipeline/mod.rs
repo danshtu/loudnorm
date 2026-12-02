@@ -548,14 +548,27 @@ async fn run_inner(
     )
     .map_err(|e| errors::from_output_io("creating a temp file in", &spec.dir, &e))?;
 
+    // Decoder errors only from data after the audio (padding, a tag; see
+    // `Measurement::decode_errors_tail_only`): the output stops at the
+    // length the file declares, so nothing decoded from that junk (a few
+    // frames of noise from random bytes) reaches it.
+    let tail_only = measured.decode_errors > 0 && measured.decode_errors_tail_only;
+    let declared = tail_only
+        .then(|| crate::engine::declared::declared_duration(input, &probe))
+        .flatten();
+    let mut container_args = enc.container_args.clone();
+    if let Some(secs) = declared {
+        container_args.push("-t".into());
+        container_args.push(format!("{secs:.6}").into());
+    }
     let mut nj = NormalizeJob {
         input: input.to_owned(),
         output: temp.path().to_owned(),
         measured,
         gain: plan,
-        duration: probe.duration,
+        duration: declared.or(probe.duration),
         codec_args: enc.codec_args.clone(),
-        container_args: enc.container_args.clone(),
+        container_args,
     };
     let encoded = normalize(engine, &nj, cancel, events).await?;
     let mut decode_errors = measured.decode_errors.max(encoded.decode_errors);
@@ -590,13 +603,15 @@ async fn run_inner(
     cancelled(cancel)?;
 
     let mut warnings = Vec::new();
-    // Errors only from data after the end of the audio (padding, a tag)
-    // leave the audio intact (P6).
-    let tail_only = measured.decode_errors > 0 && measured.decode_errors_tail_only;
-    if decode_errors > 0 && tail_only {
+    // Errors only from data after the end of the audio (padding, a tag):
+    // the audio decoded to its declared length, with no error before its
+    // last half second (P6). Anything else counts as damage.
+    if decode_errors > 0 && tail_only && declared.is_some() {
         warnings.push(format!(
             "{} has {decode_errors} unreadable stretch(es) after the end of its audio \
-             (trailing data such as padding or a tag); the audio itself decoded cleanly",
+             (trailing data such as padding or a tag), which were left out. The audio \
+             decoded to its full declared length with no error before its last half \
+             second; damage within that last half second would not have been noticed",
             input.display()
         ));
     } else if decode_errors > 0 {

@@ -31,9 +31,9 @@ pub const OVERWRITE_WARNING: &str = "Each original will be replaced by a re-enco
      Embedded cover art, WAV bext, cue and smpl chunks, MP3 ratings (POPM) and similar \
      non-audio data may be lost, and ID3 2.3 tags become ID3 2.4. Lossy originals (MP3, AAC, \
      Ogg, Opus, WMA) go through one more generation of encoding. A file whose audio is \
-     damaged is never replaced, but damage the engine cannot detect (a WMA with corrupted \
-     bytes mid-file, an MP3 cut off mid-frame) is carried into the copy. This can't be \
-     undone.";
+     damaged is never replaced, but damage the engine cannot detect is carried into the \
+     copy: a WMA with corrupted bytes mid-file, an MP3 cut off mid-frame, and damage \
+     confined to the last half second of the audio. This can't be undone.";
 pub const OVERWRITE_CONFIRM: &str = "Replace originals";
 /// The safe default of that warning.
 pub const OVERWRITE_KEEP: &str = "Keep the originals";

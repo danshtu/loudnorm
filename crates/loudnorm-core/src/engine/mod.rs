@@ -36,6 +36,7 @@
 //!   engine child can outlive a force-quit app. The crash journal and launch
 //!   sweep (P3/P6, D-07) cover that gap.
 
+pub mod declared;
 pub mod exe;
 mod ffmpeg;
 mod loudnorm_json;
@@ -216,10 +217,12 @@ pub struct Measurement {
     /// From a measure pass: `true` when there were decoder errors but all
     /// of them came **after the audio**, from data appended past its end
     /// (MP3 zero padding or a Lyrics3 tag, FLAC trailing zeros or an ID3v1
-    /// tag). The measure pass then decodes the input again, stopping 0.5 s
-    /// before the end of the decoded audio; no error in that stretch means
-    /// the audio itself is intact. Damage inside the last 0.5 s of the
-    /// audio also counts as tail. `false` when there were no errors.
+    /// tag). Both must hold: the audio decoded to the length the file
+    /// declares in its own headers ([`declared::declared_duration`]), within
+    /// 0.5 s; and a second decode, stopping 0.5 s before the end of the
+    /// decoded audio, has no error. Damage inside the last 0.5 s of the
+    /// audio can therefore pass as tail. `false` when there were no errors
+    /// or the file declares no reliable length.
     pub decode_errors_tail_only: bool,
 }
 

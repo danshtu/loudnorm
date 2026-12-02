@@ -882,10 +882,24 @@ async fn mid_stream_damage_warns_and_never_replaces_the_original() {
     assert!(pipe::partials(dir.path()).is_empty());
 }
 
-/// P6: decoder errors from data **after** the audio (MP3 zero padding or a
-/// Lyrics3 tag, FLAC trailing zeros or an appended ID3v1 tag) no longer
-/// stop overwrite-original; damage inside the audio, even near its end,
-/// still does.
+/// Deterministic noise for the damage cases.
+fn noise(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// P6 and its review: decoder errors from data **after** the audio no
+/// longer stop overwrite-original, but only when the audio decoded to the
+/// length the file declares and had no error before its last half second.
+/// Files cut short or damaged over a long stretch are refused, byte for
+/// byte untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn overwrite_original_tolerates_junk_after_the_audio_only() {
     let Some(engine) = engine() else { return };
@@ -903,16 +917,29 @@ async fn overwrite_original_tolerates_junk_after_the_audio_only() {
     );
     let flac = pink(&engine, dir.path(), "src.flac", &["-c:a", "flac"]);
     let (mp3_bytes, flac_bytes) = (fs::read(&mp3).unwrap(), fs::read(&flac).unwrap());
+    let declared = engine.probe(&mp3).await.unwrap().duration.unwrap();
     let mut id3v1 = b"TAG".to_vec();
     id3v1.resize(128, b' ');
     let lyrics3 = b"LYRICSBEGININD00003110EAL00004some000027LYRICS200".to_vec();
-    let junk: [(&str, &[u8], Vec<u8>); 4] = [
-        ("zero padding.mp3", &mp3_bytes, vec![0u8; 20_000]),
-        ("lyrics3.mp3", &mp3_bytes, [lyrics3, id3v1.clone()].concat()),
-        ("trailing zeros.flac", &flac_bytes, vec![0u8; 20_000]),
-        ("id3v1.flac", &flac_bytes, id3v1),
+    let text = b"some trailing text\n".repeat(50);
+
+    // Healthy files with junk appended: replaced, at the declared length.
+    let healthy: Vec<(&str, &[u8], Vec<u8>)> = vec![
+        ("mp3 zeros.mp3", &mp3_bytes, vec![0u8; 20_000]),
+        (
+            "mp3 lyrics3 id3v1.mp3",
+            &mp3_bytes,
+            [lyrics3, id3v1.clone()].concat(),
+        ),
+        ("mp3 text.mp3", &mp3_bytes, text),
+        ("mp3 2 MB zeros.mp3", &mp3_bytes, vec![0u8; 2_000_000]),
+        ("mp3 500 KB random.mp3", &mp3_bytes, noise(500_000, 7)),
+        ("flac zeros.flac", &flac_bytes, vec![0u8; 20_000]),
+        ("flac id3v1.flac", &flac_bytes, id3v1),
+        ("flac 2 MB zeros.flac", &flac_bytes, vec![0u8; 2_000_000]),
+        ("flac 500 KB random.flac", &flac_bytes, noise(500_000, 9)),
     ];
-    for (name, audio, tail) in junk {
+    for (name, audio, tail) in healthy {
         let input = dir.path().join(name);
         fs::write(&input, [audio, &tail[..]].concat()).unwrap();
         let m = engine
@@ -935,6 +962,12 @@ async fn overwrite_original_tolerates_junk_after_the_audio_only() {
                 .any(|w| w.contains("after the end of its audio")),
             "{name}: {warnings:?}"
         );
+        let out = engine.probe(&input).await.unwrap();
+        let len = out.duration.unwrap();
+        assert!(
+            (len - declared).abs() < 0.1,
+            "{name}: {len} s, the source declares {declared} s (no junk in the output)"
+        );
         let after = pipe::remeasure(&*engine, &input).await;
         assert!(
             (after.input_i + 14.0).abs() <= TOLERANCE_LU,
@@ -943,24 +976,56 @@ async fn overwrite_original_tolerates_junk_after_the_audio_only() {
         );
     }
 
-    // Damage inside the audio, 2.5 s before its end: still refused.
-    let input = dir.path().join("damaged near the end.mp3");
-    let mut bytes = mp3_bytes.clone();
-    let at = bytes.len() - 60_000;
-    bytes[at..at + 2000].fill(0xff);
-    fs::write(&input, &bytes).unwrap();
-    let m = engine
-        .measure(&input, &common::STREAMING, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(m.decode_errors > 0 && !m.decode_errors_tail_only, "{m:?}");
-    let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow).await;
-    assert_failed(&o, FailureKind::Unreadable);
-    assert_eq!(
-        fs::read(&input).unwrap(),
-        bytes,
-        "the original is untouched"
-    );
+    // Damaged audio: refused, the original byte-identical.
+    let half = mp3_bytes.len() / 2;
+    let flac_tenth = flac_bytes.len() * 9 / 10;
+    let near_end = mp3_bytes.len() - 60_000;
+    let damaged: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "flac cut at 50%.flac",
+            flac_bytes[..flac_bytes.len() / 2].to_vec(),
+        ),
+        (
+            "mp3 last half zeros.mp3",
+            [&mp3_bytes[..half], &vec![0u8; mp3_bytes.len() - half][..]].concat(),
+        ),
+        (
+            "mp3 last half random.mp3",
+            [&mp3_bytes[..half], &noise(mp3_bytes.len() - half, 3)[..]].concat(),
+        ),
+        (
+            "flac last 10% random.flac",
+            [
+                &flac_bytes[..flac_tenth],
+                &noise(flac_bytes.len() - flac_tenth, 5)[..],
+            ]
+            .concat(),
+        ),
+        ("mp3 damaged 2.5 s before the end.mp3", {
+            let mut b = mp3_bytes.clone();
+            b[near_end..near_end + 2000].fill(0xff);
+            b
+        }),
+    ];
+    for (name, bytes) in damaged {
+        let input = dir.path().join(name);
+        fs::write(&input, &bytes).unwrap();
+        let m = engine
+            .measure(&input, &common::STREAMING, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(
+            m.decode_errors > 0 && !m.decode_errors_tail_only,
+            "{name}: {m:?}"
+        );
+        let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow.clone()).await;
+        assert_failed(&o, FailureKind::Unreadable);
+        assert_eq!(
+            fs::read(&input).unwrap(),
+            bytes,
+            "{name}: the original is untouched"
+        );
+    }
     assert!(pipe::partials(dir.path()).is_empty());
 }
 
