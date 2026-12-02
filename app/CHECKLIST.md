@@ -321,3 +321,16 @@ Quit, delete the settings file, start again: every setting is back to its defaul
 | | Mac | Windows |
 |---|---|---|
 | Defaults and the note are back | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+
+## 21. A read-only output folder
+
+The copy of a file is saved next to it, so a file in a folder you cannot write to must fail **before** any processing, with a plain message.
+
+- **macOS:** `mkdir ~/Desktop/ro && cp "$d/tést 音楽 file (1).wav" ~/Desktop/ro/ && chmod 555 ~/Desktop/ro`
+- **Windows (PowerShell):** `New-Item -ItemType Directory "$env:USERPROFILE\Desktop\ro"; Copy-Item "$d\tést 音楽 file (1).wav" "$env:USERPROFILE\Desktop\ro\"; icacls "$env:USERPROFILE\Desktop\ro" /deny "${env:USERNAME}:(WD,AD)"` (the Read-only checkbox of a folder does not stop new files on Windows; the ACL does)
+
+Drag the WAV from `ro` onto Loudnorm. Its row fails at once with **"Can't write to output folder"** and an **Open settings** action, without ever showing a percentage, and nothing new appears in `ro`. Undo afterwards: `chmod 755 ~/Desktop/ro` / `icacls "$env:USERPROFILE\Desktop\ro" /remove:d $env:USERNAME`.
+
+| | Mac | Windows |
+|---|---|---|
+| Fails at once with "Can't write to output folder" | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |

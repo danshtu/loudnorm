@@ -311,3 +311,101 @@ fn sweep_after_a_force_quit_during_a_correction() {
     assert!(pipe::partials(dir.path()).is_empty());
     assert!(input.is_file());
 }
+
+/// The owner sweep (P6 review): a bundled-engine process whose app is dead
+/// or a zombie is killed; one whose app lives, one without the variable,
+/// and one running another copy of the program are left alone. The
+/// stand-ins are copies of the real engine running a real-time null encode
+/// (until killed).
+#[cfg(unix)]
+#[test]
+fn orphaned_engines_are_found_by_their_owner() {
+    use std::process::Child;
+
+    let Some((ffmpeg, _)) = common::engine_paths() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("ffmpeg");
+    let other = dir.path().join("other-tool");
+    std::fs::copy(&ffmpeg, &bundled).unwrap();
+    std::fs::copy(&ffmpeg, &other).unwrap();
+
+    let mut dead = Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    // Exits at once and is never reaped: a zombie.
+    let mut zombie = Command::new("true").spawn().unwrap();
+    let mut live = Command::new("sleep").arg("60").spawn().unwrap();
+    let engine = |exe: &Path, owner: Option<u32>| -> Child {
+        let mut c = Command::new(exe);
+        c.args([
+            "-nostdin", "-re", "-f", "lavfi", "-i", "sine", "-f", "null", "-",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        match owner {
+            Some(o) => c.env(loudnorm_core::engine::OWNER_ENV, o.to_string()),
+            None => c.env_remove(loudnorm_core::engine::OWNER_ENV),
+        };
+        c.spawn().unwrap()
+    };
+    let mut dead_owner = engine(&bundled, Some(dead.id()));
+    let mut zombie_owner = engine(&bundled, Some(zombie.id()));
+    let mut live_owner = engine(&bundled, Some(live.id()));
+    let mut no_owner = engine(&bundled, None);
+    let mut other_exe = engine(&other, Some(dead.id()));
+    std::thread::sleep(Duration::from_millis(500));
+    for c in [
+        &mut dead_owner,
+        &mut zombie_owner,
+        &mut live_owner,
+        &mut no_owner,
+        &mut other_exe,
+    ] {
+        assert!(c.try_wait().unwrap().is_none(), "the stand-in runs");
+    }
+
+    let r = journal::sweep(
+        common::test_lock(),
+        &dir.path().join(journal::FILE_NAME),
+        &bundled,
+    );
+    let mut orphans = r.orphans.clone();
+    orphans.sort_unstable();
+    let mut expected = vec![dead_owner.id(), zombie_owner.id()];
+    expected.sort_unstable();
+    let ok = orphans == expected && r.errors.is_empty();
+    // SIGKILL lands a moment later.
+    let exited = |c: &mut Child| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if c.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+    let killed = [&mut dead_owner, &mut zombie_owner].map(exited);
+    let spared =
+        [&mut live_owner, &mut no_owner, &mut other_exe].map(|c| c.try_wait().unwrap().is_none());
+    for c in [
+        &mut dead_owner,
+        &mut zombie_owner,
+        &mut live_owner,
+        &mut no_owner,
+        &mut other_exe,
+        &mut live,
+    ] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let _ = zombie.wait();
+    assert!(ok, "orphans {orphans:?}, expected {expected:?}: {r:?}");
+    assert_eq!(killed, [true, true], "dead and zombie owners: killed");
+    assert_eq!(
+        spared,
+        [true, true, true],
+        "live owner, no variable, other exe: spared"
+    );
+}
