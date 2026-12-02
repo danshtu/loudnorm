@@ -49,6 +49,7 @@ pub fn measurement(i: f64, tp: f64) -> Measurement {
         normalization_type: None,
         decode_errors: 0,
         decode_errors_tail_only: false,
+        decoded_secs: None,
     }
 }
 

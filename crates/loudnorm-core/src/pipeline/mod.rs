@@ -253,6 +253,10 @@ pub fn is_risky(plan: &GainPlan, params: &LoudnormParams) -> bool {
     plan.limited_by_peak || plan.expected_tp > params.tp - VERIFY_WINDOW_DB
 }
 
+/// A file that decodes more than this much shorter than its header says is
+/// damaged, s.
+pub const SHORT_DECODE_TOLERANCE_SECS: f64 = 0.5;
+
 /// Extra free space required beyond the estimate: 10 % plus 10 MB.
 fn space_needed(estimate: u64) -> u64 {
     estimate
@@ -548,14 +552,37 @@ async fn run_inner(
     )
     .map_err(|e| errors::from_output_io("creating a temp file in", &spec.dir, &e))?;
 
+    // A file that decodes shorter than its own header says (cut short, even
+    // on a sample boundary with no decoder error) is damaged: never the
+    // source of a replaced original; a warning otherwise (P6 review).
+    let declared_len = crate::engine::declared::declared_duration(input, &probe);
+    let mut warnings = Vec::new();
+    if let (Some(declared), Some(decoded)) = (declared_len, measured.decoded_secs)
+        && decoded < declared - SHORT_DECODE_TOLERANCE_SECS
+    {
+        let what = format!(
+            "{} has only {decoded:.2} s of audio that could be read, but its header says \
+             {declared:.2} s",
+            input.display()
+        );
+        if spec.is_original {
+            return Err(Failure::new(
+                FailureKind::Unreadable,
+                format!("{what}; the original was left unchanged"),
+            )
+            .into());
+        }
+        warnings.push(format!(
+            "{what}; the copy has only the audio that could be read"
+        ));
+    }
+
     // Decoder errors only from data after the audio (padding, a tag; see
     // `Measurement::decode_errors_tail_only`): the output stops at the
     // length the file declares, so nothing decoded from that junk (a few
     // frames of noise from random bytes) reaches it.
     let tail_only = measured.decode_errors > 0 && measured.decode_errors_tail_only;
-    let declared = tail_only
-        .then(|| crate::engine::declared::declared_duration(input, &probe))
-        .flatten();
+    let declared = if tail_only { declared_len } else { None };
     let mut container_args = enc.container_args.clone();
     if let Some(secs) = declared {
         container_args.push("-t".into());
@@ -602,16 +629,17 @@ async fn run_inner(
     };
     cancelled(cancel)?;
 
-    let mut warnings = Vec::new();
     // Errors only from data after the end of the audio (padding, a tag):
     // the audio decoded to its declared length, with no error before its
     // last half second (P6). Anything else counts as damage.
     if decode_errors > 0 && tail_only && declared.is_some() {
         warnings.push(format!(
             "{} has {decode_errors} unreadable stretch(es) after the end of its audio \
-             (trailing data such as padding or a tag), which were left out. The audio \
-             decoded to its full declared length with no error before its last half \
-             second; damage within that last half second would not have been noticed",
+             (trailing data such as padding or a tag), which were left out: the copy stops \
+             at the length in the file's header, and the audio decoded to that length with \
+             no error before its last half second. Damage within that last half second \
+             would not have been noticed, and if the header understates the length by less \
+             than half a second, that much audio at the very end was cut",
             input.display()
         ));
     } else if decode_errors > 0 {
@@ -902,6 +930,7 @@ mod tests {
             normalization_type: None,
             decode_errors: 0,
             decode_errors_tail_only: false,
+            decoded_secs: None,
         }
     }
 

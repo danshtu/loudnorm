@@ -560,3 +560,37 @@ async fn unusual_file_names_work() {
     let again = measure(&engine, &out).await.unwrap();
     assert!((again.input_i - STREAMING.i).abs() <= 0.5);
 }
+
+/// A FIFO where ffmpeg should be fails the launch check at once (opening
+/// it would wait for a writer forever).
+#[cfg(unix)]
+#[tokio::test]
+async fn self_check_refuses_a_fifo_at_once() {
+    let Some((_, ffprobe)) = common::engine_paths() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("ffmpeg");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let engine = FfmpegEngine::new(&fifo, ffprobe);
+    let r = tokio::time::timeout(Duration::from_secs(5), engine.self_check()).await;
+    match r {
+        Ok(Err(EngineError::Damaged { problem, .. })) => {
+            assert!(problem.contains("not a regular file"), "{problem}");
+        }
+        other => panic!("expected Damaged at once, got {other:?}"),
+    }
+    let cancel = CancellationToken::new();
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        engine.measure(&dir.path().join("x.wav"), &STREAMING, &cancel),
+    )
+    .await;
+    assert!(matches!(r, Ok(Err(EngineError::Spawn(_)))), "{r:?}");
+}

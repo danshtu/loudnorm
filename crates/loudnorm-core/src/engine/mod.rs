@@ -218,12 +218,21 @@ pub struct Measurement {
     /// of them came **after the audio**, from data appended past its end
     /// (MP3 zero padding or a Lyrics3 tag, FLAC trailing zeros or an ID3v1
     /// tag). Both must hold: the audio decoded to the length the file
-    /// declares in its own headers ([`declared::declared_duration`]), within
-    /// 0.5 s; and a second decode, stopping 0.5 s before the end of the
-    /// decoded audio, has no error. Damage inside the last 0.5 s of the
-    /// audio can therefore pass as tail. `false` when there were no errors
-    /// or the file declares no reliable length.
+    /// declares in a header near its start ([`declared::declared_duration`]:
+    /// only MP3 with a Xing/Info header, FLAC, WAV, AIFF and MP4/M4A have
+    /// one; every other format is never tail-only), within 0.5 s; and a
+    /// second decode, stopping 0.5 s before the end of the decoded audio,
+    /// has no error. The accepted risks: damage inside the last 0.5 s of
+    /// the audio passes as tail, and the pipeline cuts the output at the
+    /// declared length, so a header that understates the length by less
+    /// than 0.5 s loses that much real audio at the end. `false` when there
+    /// were no errors or no length is declared.
     pub decode_errors_tail_only: bool,
+    /// From a measure pass: how much audio was decoded, in seconds (the
+    /// last position the pass reached). `None` if the engine did not say.
+    /// Compared with [`declared::declared_duration`] to notice a file that
+    /// is shorter than its header says, with or without decoder errors.
+    pub decoded_secs: Option<f64>,
 }
 
 /// Counts the lines in an engine's stderr that report a decoder error
@@ -450,6 +459,7 @@ mod tests {
             normalization_type: None,
             decode_errors: 0,
             decode_errors_tail_only: false,
+            decoded_secs: None,
         }
     }
 

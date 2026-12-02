@@ -95,8 +95,23 @@ pub fn detect(head: &[u8]) -> Option<ExeFormat> {
     None
 }
 
-/// The first bytes of `path` (up to 4 KB).
+/// `InvalidData` unless `path` is a regular file. Checked before opening:
+/// opening a FIFO waits for a writer, forever.
+fn regular_file(path: &Path) -> io::Result<()> {
+    if std::fs::metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a regular file", path.display()),
+        ))
+    }
+}
+
+/// The first bytes of `path` (up to 4 KB). `InvalidData` if it is not a
+/// regular file (a FIFO, a device, a folder).
 pub fn read_head(path: &Path) -> io::Result<Vec<u8>> {
+    regular_file(path)?;
     let mut head = Vec::with_capacity(HEAD);
     File::open(path)?.take(HEAD as u64).read_to_end(&mut head)?;
     Ok(head)
@@ -104,6 +119,7 @@ pub fn read_head(path: &Path) -> io::Result<Vec<u8>> {
 
 /// Lower-case hex SHA-256 of the file at `path`.
 pub fn sha256_file(path: &Path) -> io::Result<String> {
+    regular_file(path)?;
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
@@ -142,8 +158,11 @@ pub fn check_runnable(program: &Path) -> io::Result<()> {
     let Some(path) = resolve_program(program) else {
         return Ok(());
     };
-    let Ok(head) = read_head(&path) else {
-        return Ok(());
+    let head = match read_head(&path) {
+        Ok(head) => head,
+        // Not a regular file (a FIFO would make even the check hang).
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+        Err(_) => return Ok(()),
     };
     let native = ExeFormat::native();
     match detect(&head) {
@@ -201,6 +220,30 @@ mod tests {
         assert_eq!(detect(b"RIFF\x24\x08\0\0WAVEfmt "), None);
         assert_eq!(detect(&[0u8; 64]), None);
         assert_eq!(detect(b"\x7fEL"), None, "truncated");
+    }
+
+    /// A FIFO in the engine's place is refused at once, never opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("ffmpeg");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((check_runnable(&path), read_head(&path), sha256_file(&path)));
+        });
+        let (check, head, hash) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("blocked on the FIFO");
+        for e in [check.unwrap_err(), head.unwrap_err(), hash.unwrap_err()] {
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+        }
     }
 
     #[test]

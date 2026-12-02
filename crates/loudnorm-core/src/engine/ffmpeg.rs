@@ -516,6 +516,7 @@ impl Engine for FfmpegEngine {
         let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
         let decoded_us = f.stdout.as_deref().and_then(last_out_time_us);
         let mut m = measure_result(f)?;
+        m.decoded_secs = decoded_us.map(|us| us as f64 / 1e6);
         if m.decode_errors > 0 {
             m.decode_errors_tail_only = self
                 .errors_only_after_audio(input, decoded_us, cancel)
@@ -737,8 +738,15 @@ fn verify_file(path: &Path, sha256: Option<&str>) -> Result<ExeFormat, EngineErr
         path: path.to_owned(),
         problem,
     };
-    // Missing or unreadable: the same error a spawn would give.
-    let head = exe::read_head(path).map_err(EngineError::Spawn)?;
+    // Not a regular file (a FIFO, a folder): damaged. Missing or
+    // unreadable: the same error a spawn would give.
+    let head = exe::read_head(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            damaged("it is not a regular file".to_owned())
+        } else {
+            EngineError::Spawn(e)
+        }
+    })?;
     let native = ExeFormat::native();
     match exe::detect(&head) {
         Some(f) if f == native => {}
@@ -787,6 +795,7 @@ mod tests {
             normalization_type: None,
             decode_errors: 0,
             decode_errors_tail_only: false,
+            decoded_secs: None,
         }
     }
 

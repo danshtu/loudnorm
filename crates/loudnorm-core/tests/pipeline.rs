@@ -1054,3 +1054,128 @@ async fn a_quality_10_vorbis_source_keeps_its_bitrate() {
     let (a, b) = (src.bit_rate.unwrap(), out.bit_rate.unwrap());
     assert!(b * 100 >= a * 99, "source {a} bit/s, copy {b} bit/s");
 }
+
+/// P6 review, round 2: overwrite-original and formats whose length is not
+/// in a header the end of the file can change. A file that decodes
+/// shorter than its header says is refused even with no decoder error; a
+/// format without such a header (ADTS, Ogg, Opus, WMA) never has its
+/// decoder errors tolerated. Junk after a WAV's `data` chunk is harmless.
+#[tokio::test(flavor = "multi_thread")]
+async fn overwrite_original_refuses_short_files_and_untolerated_formats() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = PipelineCtx::without_journal();
+    let ow = Settings {
+        naming: Naming::OverwriteOriginal,
+        ..Settings::default()
+    };
+    let src = |name: &str, args: &[&str]| fs::read(pink(&engine, dir.path(), name, args)).unwrap();
+    let wav = src("src.wav", &["-c:a", "pcm_s16le"]);
+    let aiff = src("src.aiff", &["-c:a", "pcm_s16be"]);
+    let adts = src("src.aac", &["-c:a", "aac", "-b:a", "160k", "-f", "adts"]);
+    let m4a = src(
+        "src.m4a",
+        &["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"],
+    );
+    let ogg = src("src.ogg", &["-c:a", "libvorbis", "-b:a", "160k"]);
+    let opus = src("src.opus", &["-c:a", "libopus", "-b:a", "128k"]);
+    let wma = src("src.wma", &["-c:a", "wmav2", "-b:a", "128k"]);
+    let cut = |b: &[u8], pct: usize| b[..b.len() * pct / 100].to_vec();
+    // A WAV cut on a sample boundary: no decoder error at all.
+    let header = wav.len() - (wav.len() - 44) / 4 * 4;
+    let wav_clean_cut = wav[..header + (wav.len() - header) / 2 / 4 * 4].to_vec();
+
+    let refused: Vec<(&str, Vec<u8>)> = vec![
+        ("wav cut 31%.wav", cut(&wav, 31)),
+        ("wav cut 50%.wav", cut(&wav, 50)),
+        ("wav cut 73%.wav", cut(&wav, 73)),
+        ("wav cut on a sample.wav", wav_clean_cut.clone()),
+        ("aiff cut 50%.aiff", cut(&aiff, 50)),
+        ("m4a cut 50%.m4a", cut(&m4a, 50)),
+        ("adts cut 31%.aac", cut(&adts, 31)),
+        ("adts cut 50%.aac", cut(&adts, 50)),
+    ];
+    for (name, bytes) in refused {
+        let input = dir.path().join(name);
+        fs::write(&input, &bytes).unwrap();
+        let m = engine
+            .measure(&input, &common::STREAMING, &CancellationToken::new())
+            .await
+            .unwrap();
+        eprintln!(
+            "{name}: decode errors {}, tail-only {}, decoded {:?} s",
+            m.decode_errors, m.decode_errors_tail_only, m.decoded_secs
+        );
+        let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow.clone()).await;
+        assert_failed(&o, FailureKind::Unreadable);
+        assert_eq!(
+            fs::read(&input).unwrap(),
+            bytes,
+            "{name}: the original is untouched"
+        );
+    }
+
+    // No length header: decoder errors are never tolerated. (Random bytes
+    // after an Ogg or ASF stream often give no decoder error at all: the
+    // demuxer skips them. Then the file decodes like a clean one and is
+    // processed as before P6, at its full length.)
+    let untolerated: Vec<(&str, Vec<u8>)> = vec![
+        ("ogg junk.ogg", [&ogg[..], &noise(200_000, 11)[..]].concat()),
+        (
+            "ogg zeros.ogg",
+            [&ogg[..], &vec![0u8; 200_000][..]].concat(),
+        ),
+        (
+            "opus junk.opus",
+            [&opus[..], &noise(200_000, 13)[..]].concat(),
+        ),
+        ("wma junk.wma", [&wma[..], &noise(200_000, 17)[..]].concat()),
+        (
+            "adts junk.aac",
+            [&adts[..], &noise(200_000, 23)[..]].concat(),
+        ),
+    ];
+    for (name, bytes) in untolerated {
+        let input = dir.path().join(name);
+        fs::write(&input, &bytes).unwrap();
+        let m = engine
+            .measure(&input, &common::STREAMING, &CancellationToken::new())
+            .await
+            .unwrap();
+        eprintln!(
+            "{name}: decode errors {}, tail-only {}, decoded {:?} s",
+            m.decode_errors, m.decode_errors_tail_only, m.decoded_secs
+        );
+        assert!(!m.decode_errors_tail_only, "{name}: no length header");
+        let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow.clone()).await;
+        if m.decode_errors > 0 {
+            assert_failed(&o, FailureKind::Unreadable);
+            assert_eq!(fs::read(&input).unwrap(), bytes, "{name}: untouched");
+        } else {
+            assert_eq!(pipe::done_output(&o), input, "{name}");
+            let len = engine.probe(&input).await.unwrap().duration.unwrap();
+            assert!((len - 6.0).abs() < 0.1, "{name}: {len} s");
+        }
+    }
+
+    // Junk after the data chunk is outside the audio: replaced, full length.
+    let input = dir.path().join("wav junk.wav");
+    fs::write(&input, [&wav[..], &noise(200_000, 19)[..]].concat()).unwrap();
+    let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow.clone()).await;
+    assert_eq!(pipe::done_output(&o), input);
+    let len = engine.probe(&input).await.unwrap().duration.unwrap();
+    assert!((len - 6.0).abs() < 0.05, "{len}");
+
+    // Outside overwrite mode a short file is processed, with a warning.
+    let input = dir.path().join("short copy.wav");
+    fs::write(&input, &wav_clean_cut).unwrap();
+    let (o, _) = pipe::run(engine.clone(), &ctx, &input, Settings::default()).await;
+    let FileOutcome::Done { warnings, .. } = &o else {
+        panic!("{o:?}")
+    };
+    assert!(
+        warnings.iter().any(|w| w.contains("but its header says")),
+        "{warnings:?}"
+    );
+    assert!(pipe::partials(dir.path()).is_empty());
+}

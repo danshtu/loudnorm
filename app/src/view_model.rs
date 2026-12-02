@@ -30,10 +30,14 @@ pub const OVERWRITE_TITLE: &str = "Replace your original files?";
 pub const OVERWRITE_WARNING: &str = "Each original will be replaced by a re-encoded copy. \
      Embedded cover art, WAV bext, cue and smpl chunks, MP3 ratings (POPM) and similar \
      non-audio data may be lost, and ID3 2.3 tags become ID3 2.4. Lossy originals (MP3, AAC, \
-     Ogg, Opus, WMA) go through one more generation of encoding. A file whose audio is \
-     damaged is never replaced, but damage the engine cannot detect is carried into the \
-     copy: a WMA with corrupted bytes mid-file, an MP3 cut off mid-frame, and damage \
-     confined to the last half second of the audio. This can't be undone.";
+     Ogg, Opus, WMA) go through one more generation of encoding. A file that is damaged \
+     or shorter than its header says is never replaced. Unreadable data after the end of \
+     the audio is tolerated only in MP3 (with a Xing/Info header), FLAC, WAV, AIFF and \
+     M4A files, whose copies stop at the length in their header: damage in the last half \
+     second of their audio may go unnoticed, and if the header understates the length by \
+     less than half a second, that much audio at the very end is cut. Damage the engine \
+     cannot detect at all is carried into the copy, such as a WMA with corrupted bytes \
+     mid-file or an MP3 cut off mid-frame. This can't be undone.";
 pub const OVERWRITE_CONFIRM: &str = "Replace originals";
 /// The safe default of that warning.
 pub const OVERWRITE_KEEP: &str = "Keep the originals";
