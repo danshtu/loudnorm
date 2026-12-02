@@ -493,6 +493,8 @@ mod tests {
         assert!(!paths.ffmpeg.to_string_lossy().starts_with(r"\\?\"));
     }
 
+    // X11 drops (Linux only): Unix paths in file URIs.
+    #[cfg(target_os = "linux")]
     /// A `text/uri-list` of `paths`, percent-encoded as file managers do.
     fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
         let mut text = String::new();
@@ -503,12 +505,14 @@ mod tests {
         text.into_bytes()
     }
 
+    #[cfg(target_os = "linux")]
     /// What GPUI gets from the first 4 KB of `full`.
     fn gpui_view(full: &[u8]) -> Vec<PathBuf> {
         let cut = &full[..full.len().min(GPUI_X11_READ)];
         gpui_parse(std::str::from_utf8(cut).unwrap())
     }
 
+    #[cfg(target_os = "linux")]
     fn long_names(n: usize, from: usize) -> Vec<PathBuf> {
         (from..from + n)
             .map(|i| {
@@ -519,6 +523,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parses_uri_lists_like_gpui() {
         let list = "file:///tmp/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav\r\n\
@@ -535,6 +540,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_cut_off_x11_list_is_completed() {
         let full_paths = long_names(40, 0);
@@ -549,6 +555,7 @@ mod tests {
         assert_eq!(complete_drop(gpui_view(&small), Some(&small)), few);
     }
 
+    #[cfg(target_os = "linux")]
     /// The P5 re-review case: the 4 KB cut lands inside the **last** URI, so
     /// GPUI has as many paths as the property, the last one truncated (it
     /// showed "1 skipped — File not found" for a file that exists).
@@ -571,6 +578,7 @@ mod tests {
         assert_eq!(complete_drop(seen, Some(&full)), paths);
     }
 
+    #[cfg(target_os = "linux")]
     /// With one path, "every path but the last matches" said nothing: a
     /// stale property of an earlier, bigger drag must not replace it.
     #[test]
@@ -584,6 +592,7 @@ mod tests {
         assert_eq!(complete_drop(mine.clone(), None), mine);
     }
 
+    #[cfg(target_os = "linux")]
     /// An `INCR` transfer leaves a 4-byte size where the list would be:
     /// GPUI parses nothing from it and the app keeps that (documented limit).
     #[test]

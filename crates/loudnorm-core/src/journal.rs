@@ -540,17 +540,22 @@ fn kill_if_bundled(pid: u32, bundled: &Path) -> Result<bool, String> {
     if exe != bundled {
         return Ok(false);
     }
-    if !process.kill() {
-        return Err(format!("could not kill engine process {pid}"));
-    }
+    // A process that is already exiting refuses the kill (Windows answers
+    // "access denied" while it terminates, for example when the Job Object
+    // of its dead app is closing): wait for it to go either way.
+    let sent = process.kill();
     let deadline = Instant::now() + KILL_WAIT;
     loop {
         refresh(&mut sys);
         match sys.process(spid) {
-            None => return Ok(true),
-            Some(p) if p.status() == ProcessStatus::Zombie => return Ok(true),
+            None => return Ok(sent),
+            Some(p) if p.status() == ProcessStatus::Zombie => return Ok(sent),
             Some(_) if Instant::now() > deadline => {
-                return Err(format!("engine process {pid} did not exit after kill"));
+                return Err(if sent {
+                    format!("engine process {pid} did not exit after kill")
+                } else {
+                    format!("could not kill engine process {pid}")
+                });
             }
             Some(_) => std::thread::sleep(Duration::from_millis(20)),
         }
