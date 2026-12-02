@@ -9,7 +9,9 @@ mod rows;
 mod settings_screen;
 mod widgets;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -21,7 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_core::engine::{EngineError, EngineInfo};
 use loudnorm_core::queue::{Event, Queue};
-use loudnorm_core::settings::{Settings, SettingsStore};
+use loudnorm_core::settings::{LoadOutcome, Settings, SettingsStore};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub use already_running::AlreadyRunning;
@@ -30,7 +32,7 @@ use settings_screen::SettingsForm;
 use crate::autosave::{Autosave, SaveResult};
 use crate::backend::Backend;
 use crate::view_model::{self, DropNotice, Effect, ViewModel};
-use crate::{CloseSettings, KEY_CONTEXT, START, platform};
+use crate::{CloseSettings, KEY_CONTEXT, START, notify, platform};
 
 /// How long the queue may take to stop its engines and delete partial
 /// files when the app closes (§4.4).
@@ -43,6 +45,25 @@ const REDUCED_EVENT_THROTTLE: Duration = Duration::from_millis(500);
 const HIGHLIGHT_FOR: Duration = Duration::from_millis(1600);
 /// How long a drop notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(10);
+/// How long launch waits for the settings file before using defaults.
+const SETTINGS_LOAD_WAIT: Duration = Duration::from_secs(3);
+/// The UI latency probe's period while a batch runs.
+const LATENCY_TICK: Duration = Duration::from_millis(50);
+
+/// How late the UI thread ran its timers during a batch: a stall shows as
+/// a late tick (§7 "the window stays responsive", measured in the real app).
+#[derive(Debug, Default, Clone, Copy)]
+struct Latency {
+    ticks: u64,
+    longest: Duration,
+    over_100ms: u64,
+}
+
+struct LatencyProbe {
+    started: Instant,
+    stats: Rc<Cell<Latency>>,
+    _task: Task<()>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -106,6 +127,9 @@ pub struct LoudnormApp {
     close_prompt_open: bool,
     closing: bool,
 
+    /// Measures UI-thread stalls while a batch runs.
+    latency: Option<LatencyProbe>,
+
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,8 +142,22 @@ impl LoudnormApp {
     ) -> Self {
         widgets::apply_theme(window, cx);
 
+        // Read on a thread since the start of launch (backend.rs); normally
+        // done long before this.
+        let loaded = match backend.settings.recv_timeout(SETTINGS_LOAD_WAIT) {
+            Ok(loaded) => loaded,
+            Err(_) => {
+                log::warn!(
+                    "settings: not read within {} s; using defaults",
+                    SETTINGS_LOAD_WAIT.as_secs()
+                );
+                LoadOutcome {
+                    settings: Settings::default(),
+                    warnings: Vec::new(),
+                }
+            }
+        };
         let store = SettingsStore::at_default_location();
-        let loaded = store.load();
         for w in &loaded.warnings {
             log::warn!("settings: {w} ({w:?})");
         }
@@ -130,10 +168,19 @@ impl LoudnormApp {
         let settings = loaded.settings;
         let (autosave, save_results) = Autosave::start(store);
 
-        let mut subscriptions = vec![cx.observe_window_appearance(window, |_, window, cx| {
-            log::info!("appearance {:?}", window.appearance());
-            widgets::apply_theme(window, cx);
-        })];
+        let mut subscriptions = vec![
+            cx.observe_window_appearance(window, |_, window, cx| {
+                log::info!("appearance {:?}", window.appearance());
+                widgets::apply_theme(window, cx);
+            }),
+            // Drops after a key pressed during the drag (drop_fix).
+            drop_fix::install(cx),
+        ];
+        // A click on the batch notification brings the window back.
+        cx.on_system_notification_response(|response, cx| {
+            log::info!("notification clicked ({})", response.tag);
+            cx.activate(true);
+        });
         let form = SettingsForm::new(&settings, &mut subscriptions, window, cx);
 
         let focus = cx.focus_handle();
@@ -166,6 +213,7 @@ impl LoudnormApp {
             form,
             close_prompt_open: false,
             closing: false,
+            latency: None,
             _subscriptions: subscriptions,
         };
         this.listen_for_saves(save_results, window, cx);
@@ -216,6 +264,7 @@ impl LoudnormApp {
                     info.ffprobe_version,
                     info.ffprobe.display()
                 );
+                log::info!("engine launch check: {}", info.checks);
                 None
             }
             Ok(Err(e)) => Some(self.backend.engine_error_detail(&e)),
@@ -234,15 +283,30 @@ impl LoudnormApp {
         self.queue = Some(Arc::clone(&queue));
         self.engine = EngineState::Ready;
         self.forward_events(events, window, cx);
-        // A safety net for quits that bypass the close prompt (logout, the
-        // macOS Dock): GPUI waits briefly for this before the process ends.
+        // Quits that bypass the close prompt (the macOS Dock and menu bar
+        // quit, logout): GPUI gives this handler's future only 200 ms
+        // (`SHUTDOWN_TIMEOUT`), too little for the queue to stop its engines
+        // and delete partial files. So it waits here, blocking the UI
+        // thread of an app that is quitting anyway, up to the close grace.
+        // Whatever is still left (a hard kill, a logout that does not wait)
+        // the journal sweep removes at the next launch (a10 acceptance
+        // tests).
         let runtime = self.backend.runtime.handle().clone();
-        cx.on_app_quit(move |_, _| {
+        cx.on_app_quit(move |this, _| {
+            let started = Instant::now();
+            let (done_tx, done) = std::sync::mpsc::channel();
             let queue = Arc::clone(&queue);
-            let closing = runtime.spawn(async move { queue.close(CLOSE_GRACE).await });
-            async move {
-                let _ = closing.await;
-            }
+            runtime.spawn(async move {
+                let _ = done_tx.send(queue.close(CLOSE_GRACE).await);
+            });
+            let clean = done.recv_timeout(CLOSE_GRACE + Duration::from_millis(500));
+            log::info!(
+                "quit: queue closed clean={} in {} ms",
+                clean.unwrap_or(false),
+                started.elapsed().as_millis()
+            );
+            this.flush_settings();
+            async {}
         })
         .detach();
         for drop in std::mem::take(&mut self.pending_drops) {
@@ -307,8 +371,12 @@ impl LoudnormApp {
                     let detail = self.vm.engine_broken().unwrap_or_default().to_owned();
                     self.engine = EngineState::Broken { detail };
                 }
-                Some(Effect::BatchFinished(_)) | None => {}
+                Some(Effect::BatchFinished(summary)) => self.batch_finished(&summary, window, cx),
+                None => {}
             }
+        }
+        if self.latency.is_none() && self.vm.rows().iter().any(|r| r.is_running()) {
+            self.start_latency_probe(cx);
         }
         self.ensure_elapsed_ticker(window, cx);
         cx.notify();
@@ -317,6 +385,77 @@ impl LoudnormApp {
         } else {
             EVENT_THROTTLE
         }
+    }
+
+    /// The end of a batch: the latency numbers for the log, and the
+    /// notification when it is due (§3 step 6).
+    fn batch_finished(
+        &mut self,
+        summary: &loudnorm_core::queue::Summary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(probe) = self.latency.take() {
+            let l = probe.stats.get();
+            log::info!(
+                "ui latency during the batch: {} ticks over {:.1} s, longest stall {} ms, \
+                 {} over 100 ms",
+                l.ticks,
+                probe.started.elapsed().as_secs_f64(),
+                l.longest.as_millis(),
+                l.over_100ms
+            );
+        }
+        let active = window.is_window_active();
+        let notification = view_model::batch_notification(
+            summary,
+            self.settings.notify_on_complete,
+            active,
+            self.vm.engine_broken().is_some(),
+            self.closing,
+        );
+        match notification {
+            Some((title, body)) => notify::send(cx, title, &body),
+            None => log::info!(
+                "no notification (setting={}, window active={active}, engine broken={}, \
+                 closing={})",
+                self.settings.notify_on_complete,
+                self.vm.engine_broken().is_some(),
+                self.closing
+            ),
+        }
+    }
+
+    /// Ticks every 50 ms on the UI thread while a batch runs and records how
+    /// late each tick ran: any stall of the UI thread shows up as a late
+    /// tick.
+    fn start_latency_probe(&mut self, cx: &mut Context<Self>) {
+        if self.settings.notify_on_complete {
+            // A batch is starting: on macOS, ask for notification permission
+            // now, so the answer is in when it ends.
+            notify::prepare();
+        }
+        let stats = Rc::new(Cell::new(Latency::default()));
+        let shared = Rc::clone(&stats);
+        let task = cx.spawn(async move |_, cx| {
+            loop {
+                let t0 = Instant::now();
+                cx.background_executor().timer(LATENCY_TICK).await;
+                let late = t0.elapsed().saturating_sub(LATENCY_TICK);
+                let mut l = shared.get();
+                l.ticks += 1;
+                l.longest = l.longest.max(late);
+                if late > Duration::from_millis(100) {
+                    l.over_100ms += 1;
+                }
+                shared.set(l);
+            }
+        });
+        self.latency = Some(LatencyProbe {
+            started: Instant::now(),
+            stats,
+            _task: task,
+        });
     }
 
     /// In reduced-motion mode, measuring rows show elapsed seconds: redraw
@@ -555,7 +694,8 @@ impl LoudnormApp {
         .detach();
     }
 
-    /// Saves a change still waiting for its debounce (at exit).
+    /// Saves a change still waiting for its debounce, and waits for it
+    /// (quit handler only: it blocks the calling thread up to 2 s).
     fn flush_settings(&mut self) {
         if self.save_debounce.take().is_some() {
             self.autosave.save(self.settings.clone());
@@ -563,6 +703,15 @@ impl LoudnormApp {
         if !self.autosave.flush(Duration::from_secs(2)) {
             log::warn!("settings save did not finish before exit");
         }
+    }
+
+    /// The same without blocking: the receiver answers once the last save
+    /// is written.
+    fn flush_settings_later(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        if self.save_debounce.take().is_some() {
+            self.autosave.save(self.settings.clone());
+        }
+        self.autosave.flush_later()
     }
 
     // ---- closing (§4.4) -------------------------------------------------------
@@ -679,19 +828,26 @@ impl LoudnormApp {
     /// the runtime ends, then closes the window, which quits the app.
     fn shut_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.closing = true;
-        self.flush_settings();
+        // The settings file is written on its own thread; this waits for it
+        // without blocking the UI thread.
+        let saved = self.flush_settings_later();
+        let settings_saved = cx.background_executor().spawn(async move {
+            saved.is_some_and(|done| done.recv_timeout(Duration::from_secs(2)).is_ok())
+        });
         cx.notify();
-        let Some(queue) = self.queue.clone() else {
-            cx.defer_in(window, |_, window, _| window.remove_window());
-            return;
-        };
-        let closing = self
-            .backend
-            .runtime
-            .spawn(async move { queue.close(CLOSE_GRACE).await });
+        let closing = self.queue.clone().map(|queue| {
+            self.backend
+                .runtime
+                .spawn(async move { queue.close(CLOSE_GRACE).await })
+        });
         cx.spawn_in(window, async move |_, cx| {
-            let clean = closing.await.unwrap_or(false);
-            log::info!("queue closed, clean={clean}");
+            if let Some(closing) = closing {
+                let clean = closing.await.unwrap_or(false);
+                log::info!("queue closed, clean={clean}");
+            }
+            if !settings_saved.await {
+                log::warn!("settings save did not finish before exit");
+            }
             cx.update(|window, _| window.remove_window()).ok();
         })
         .detach();
@@ -866,15 +1022,21 @@ fn log_event(event: &Event) {
              estimate={after_is_estimate} limited={limited_by_peak} output={:?} warnings={warnings:?}",
             output.display().to_string()
         ),
+        // Every failure with its kind, message and full detail (decision
+        // 10), tag values removed (no file contents in the log).
         Event::Failed { id, kind, detail } => log::info!(
-            "row {id} failed kind={kind:?} message={:?} detail={detail:?}",
-            kind.message()
+            "row {id} failed kind={kind:?} message={:?} detail={:?}",
+            kind.message(),
+            loudnorm_core::log::redact_detail(detail)
         ),
         Event::Summary(s) => log::debug!("summary {}", view_model::summary_text(s)),
         Event::BatchFinished { summary } => {
             log::info!("batch finished: {}", view_model::summary_text(summary));
         }
-        Event::EngineBroken { detail } => log::error!("engine broken during the batch: {detail}"),
+        Event::EngineBroken { detail } => log::error!(
+            "engine broken during the batch: {}",
+            loudnorm_core::log::redact_detail(detail)
+        ),
         other => log::info!("{other:?}"),
     }
 }

@@ -19,6 +19,7 @@
 
 mod autosave;
 mod backend;
+mod notify;
 mod platform;
 mod view_model;
 mod views;
@@ -40,44 +41,22 @@ actions!(loudnorm, [Quit, OpenSettings, CloseSettings]);
 /// The key context of the main window.
 pub const KEY_CONTEXT: &str = "LoudnormApp";
 
-/// A minimal stderr logger (the log file is P6), so GPUI's own warnings
-/// (portal failures, renderer fallbacks) are visible too.
-/// `LOUDNORM_LOG=debug|info|warn` (default: info for the app, warn for
-/// libraries).
-struct StderrLog {
-    level: log::LevelFilter,
-}
+/// The log folder (`<data dir>/logs`), once logging is set up; `None` if
+/// there is no writable data directory. Settings → "Show log" opens it.
+pub static LOG_DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
 
-impl log::Log for StderrLog {
-    fn enabled(&self, m: &log::Metadata) -> bool {
-        let ours = m.target().starts_with("loudnorm");
-        m.level() <= self.level || (ours && m.level() <= log::Level::Info)
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            let ms = START.get().map_or(0, |s| s.elapsed().as_millis());
-            eprintln!(
-                "[{ms:>7} ms {:<5} {}] {}",
-                record.level(),
-                record.target(),
-                record.args()
-            );
-        }
-    }
-
-    fn flush(&self) {}
-}
-
+/// The local log (decision 10): stderr plus a 2 × 1 MB rotating file, via
+/// `loudnorm_core::log`. `LOUDNORM_LOG=debug` adds debug lines to stderr.
 fn init_logging() {
-    let level = match std::env::var("LOUDNORM_LOG").as_deref() {
-        Ok("debug") => log::LevelFilter::Debug,
-        Ok("info") => log::LevelFilter::Info,
-        _ => log::LevelFilter::Warn,
-    };
-    let logger = Box::leak(Box::new(StderrLog { level }));
-    if log::set_logger(logger).is_ok() {
-        log::set_max_level(level.max(log::LevelFilter::Info));
+    let dir = platform::data_dir().map(|d| loudnorm_core::log::dir_in(&d));
+    let file = loudnorm_core::log::init(dir.as_deref());
+    LOG_DIR.get_or_init(|| {
+        file.as_ref()
+            .and_then(|f| f.parent().map(ToOwned::to_owned))
+    });
+    match &file {
+        Some(f) => log::info!("log file {}", f.display()),
+        None => log::warn!("no log file (no writable data directory); logging to stderr only"),
     }
 }
 
@@ -85,10 +64,8 @@ fn main() {
     START.get_or_init(Instant::now);
     init_logging();
     log::info!(
-        "Loudnorm {} on {} {}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
+        "{}",
+        loudnorm_core::log::startup_line(env!("CARGO_PKG_VERSION"))
     );
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exit_after = args

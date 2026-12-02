@@ -132,85 +132,73 @@ pub fn x11_window_id(_: &gpui_kit::Window) -> Option<u32> {
 pub fn complete_x11_drop(gpui_paths: Vec<PathBuf>, x11_window: Option<u32>) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     if let Some(window) = x11_window {
-        let full = x11_drop::read_uri_list(window).map(|text| parse_uri_list(&text));
-        return complete_drop(gpui_paths, full);
+        let full = x11_drop::read_property(window);
+        return complete_drop(gpui_paths, full.as_deref());
     }
     let _ = x11_window;
     gpui_paths
 }
 
-/// Uses `full` (the whole property) when GPUI's list is a cut-off prefix of
-/// it: every path GPUI got but the last, which may be a truncated line, is
-/// the same. Anything else (a stale or unreadable property) keeps GPUI's.
-fn complete_drop(gpui: Vec<PathBuf>, full: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
-    match full {
-        Some(full)
-            if !gpui.is_empty()
-                && full.len() > gpui.len()
-                && full[..gpui.len().saturating_sub(1)] == gpui[..gpui.len().saturating_sub(1)] =>
-        {
-            log::info!(
-                "X11 drop: GPUI read {} paths, the property holds {}",
-                gpui.len(),
-                full.len()
-            );
-            full
-        }
-        _ => gpui,
-    }
-}
+/// How many bytes of `XDND_DATA` GPUI reads (1024 32-bit units).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const GPUI_X11_READ: usize = 4096;
 
-/// The file paths of a `text/uri-list` (RFC 2483): one URI per line,
-/// `#` comments skipped, only `file://` URIs with no host or `localhost`.
-fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+/// GPUI's own parse of a drop list: each line through `Url::parse` and
+/// `to_file_path`, dropping what fails. The same `url` crate version GPUI
+/// uses, so the result is identical.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn gpui_parse(text: &str) -> Vec<PathBuf> {
     text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| {
-            let rest = l.strip_prefix("file://")?;
-            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-            if !rest.starts_with('/') {
-                return None;
-            }
-            percent_decode(rest).map(path_from_bytes)
-        })
+        .filter_map(|line| url::Url::parse(line).ok())
+        .filter_map(|url| url.to_file_path().ok())
         .collect()
 }
 
-fn percent_decode(s: &str) -> Option<Vec<u8>> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
+/// Uses the whole property `full` only when GPUI's list is exactly what
+/// GPUI would have parsed from its first 4 KB: then GPUI's list came from
+/// this property and was cut short. This covers a cut inside the last URI
+/// (GPUI then has as many paths as the full list, the last one truncated)
+/// and a one-path list, and never mixes in a stale property of another
+/// drag. Anything else, including a property that fits in 4 KB, an
+/// `INCR` placeholder (see below) or text that is not UTF-8, keeps GPUI's
+/// list.
+///
+/// `INCR`: a source sends a list over its request-size limit (GTK: about
+/// 256 KB, some 1000 long names) in pieces. GPUI does not support that
+/// protocol and gets nothing; the app cannot read the pieces either (they
+/// arrive as events on GPUI's own connection). Such a drop is lost on X11,
+/// the fallback (D-21); Wayland and the file picker have no such limit.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn complete_drop(gpui: Vec<PathBuf>, full: Option<&[u8]>) -> Vec<PathBuf> {
+    let Some(full) = full.filter(|f| f.len() > GPUI_X11_READ) else {
+        return gpui;
+    };
+    let seen_by_gpui = std::str::from_utf8(&full[..GPUI_X11_READ])
+        .ok()
+        .map(gpui_parse);
+    if seen_by_gpui.as_ref() != Some(&gpui) {
+        return gpui;
     }
-    Some(out)
-}
-
-#[cfg(unix)]
-fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    PathBuf::from(std::ffi::OsString::from_vec(bytes))
-}
-
-#[cfg(not(unix))]
-fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    match std::str::from_utf8(full) {
+        Ok(text) => {
+            let all = gpui_parse(text);
+            log::info!(
+                "X11 drop: GPUI read {} paths, the property holds {}",
+                gpui.len(),
+                all.len()
+            );
+            all
+        }
+        Err(_) => gpui,
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod x11_drop {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
-    /// The whole `XDND_DATA` property of `window`, as text.
-    pub fn read_uri_list(window: u32) -> Option<String> {
+    /// The whole `XDND_DATA` property of `window`.
+    pub fn read_property(window: u32) -> Option<Vec<u8>> {
         let (conn, _) = x11rb::connect(None)
             .map_err(|e| log::warn!("X11 drop: cannot connect: {e}"))
             .ok()?;
@@ -229,7 +217,7 @@ mod x11_drop {
             .ok()?
             .reply()
             .ok()?;
-        String::from_utf8(reply.value).ok()
+        Some(reply.value)
     }
 }
 
@@ -505,38 +493,111 @@ mod tests {
         assert!(!paths.ffmpeg.to_string_lossy().starts_with(r"\\?\"));
     }
 
+    /// A `text/uri-list` of `paths`, percent-encoded as file managers do.
+    fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
+        let mut text = String::new();
+        for p in paths {
+            text.push_str(url::Url::from_file_path(p).unwrap().as_str());
+            text.push_str("\r\n");
+        }
+        text.into_bytes()
+    }
+
+    /// What GPUI gets from the first 4 KB of `full`.
+    fn gpui_view(full: &[u8]) -> Vec<PathBuf> {
+        let cut = &full[..full.len().min(GPUI_X11_READ)];
+        gpui_parse(std::str::from_utf8(cut).unwrap())
+    }
+
+    fn long_names(n: usize, from: usize) -> Vec<PathBuf> {
+        (from..from + n)
+            .map(|i| {
+                PathBuf::from(format!(
+                    "/home/u/音楽/とても長い日本語のファイル名を持つテスト用の音声ファイル番号{i:02}.wav"
+                ))
+            })
+            .collect()
+    }
+
     #[test]
-    fn parses_uri_lists() {
+    fn parses_uri_lists_like_gpui() {
         let list = "file:///tmp/t%C3%A9st%20%E9%9F%B3%E6%A5%BD%20file%20(1).wav\r\n\
                     # a comment\r\n\
                     file://localhost/tmp/a%20b.flac\r\n\
                     http://example.com/x.mp3\r\n\
                     file://otherhost/tmp/c.wav\r\n\r\n";
         assert_eq!(
-            parse_uri_list(list),
+            gpui_parse(list),
             vec![
                 PathBuf::from("/tmp/tést 音楽 file (1).wav"),
                 PathBuf::from("/tmp/a b.flac"),
             ]
         );
-        assert!(parse_uri_list("file:///tmp/bad%zz.wav").is_empty());
     }
 
     #[test]
     fn a_cut_off_x11_list_is_completed() {
-        let p = |n: u32| PathBuf::from(format!("/tmp/{n}.wav"));
-        let full: Vec<PathBuf> = (0..40).map(p).collect();
-        // GPUI's 17 paths, the last one cut mid-name.
-        let mut cut: Vec<PathBuf> = (0..16).map(p).collect();
-        cut.push(PathBuf::from("/tmp/1"));
-        assert_eq!(complete_drop(cut, Some(full.clone())), full);
-        // Complete already: unchanged.
-        assert_eq!(complete_drop(full.clone(), Some(full.clone())), full);
-        // A stale property from another drag: GPUI's list wins.
-        let other: Vec<PathBuf> = (100..140).map(p).collect();
-        let mine = vec![p(1), p(2)];
-        assert_eq!(complete_drop(mine.clone(), Some(other)), mine);
+        let full_paths = long_names(40, 0);
+        let full = uri_list(&full_paths);
+        assert!(full.len() > 3 * GPUI_X11_READ);
+        let seen = gpui_view(&full);
+        assert!(seen.len() < 40, "GPUI is cut short");
+        assert_eq!(complete_drop(seen, Some(&full)), full_paths);
+        // Fits in 4 KB: GPUI's list is complete; nothing to do.
+        let few = long_names(3, 0);
+        let small = uri_list(&few);
+        assert_eq!(complete_drop(gpui_view(&small), Some(&small)), few);
+    }
+
+    /// The P5 re-review case: the 4 KB cut lands inside the **last** URI, so
+    /// GPUI has as many paths as the property, the last one truncated (it
+    /// showed "1 skipped — File not found" for a file that exists).
+    #[test]
+    fn a_cut_inside_the_last_uri_is_completed() {
+        // Grow the list until its last URI straddles byte 4096.
+        let mut n = 1;
+        let (paths, full) = loop {
+            let paths = long_names(n, 0);
+            let full = uri_list(&paths);
+            let last_start = full.len() - uri_list(&paths[n - 1..]).len();
+            if last_start < GPUI_X11_READ && full.len() > GPUI_X11_READ + 2 {
+                break (paths, full);
+            }
+            n += 1;
+        };
+        let seen = gpui_view(&full);
+        assert_eq!(seen.len(), paths.len(), "same count");
+        assert_ne!(seen.last(), paths.last(), "GPUI's last path is cut");
+        assert_eq!(complete_drop(seen, Some(&full)), paths);
+    }
+
+    /// With one path, "every path but the last matches" said nothing: a
+    /// stale property of an earlier, bigger drag must not replace it.
+    #[test]
+    fn a_stale_property_never_replaces_a_one_path_drop() {
+        let earlier = uri_list(&long_names(40, 100));
+        let mine = vec![PathBuf::from("/home/u/one.wav")];
+        assert_eq!(complete_drop(mine.clone(), Some(&earlier)), mine);
+        // Nor a longer one.
+        let mine = long_names(2, 0);
+        assert_eq!(complete_drop(mine.clone(), Some(&earlier)), mine);
         assert_eq!(complete_drop(mine.clone(), None), mine);
+    }
+
+    /// An `INCR` transfer leaves a 4-byte size where the list would be:
+    /// GPUI parses nothing from it and the app keeps that (documented limit).
+    #[test]
+    fn an_incr_placeholder_is_left_alone() {
+        let incr = 300_000u32.to_ne_bytes();
+        let seen = std::str::from_utf8(&incr)
+            .map(gpui_parse)
+            .unwrap_or_default();
+        assert_eq!(complete_drop(seen.clone(), Some(&incr)), seen);
+        // Not UTF-8 beyond GPUI's 4 KB: GPUI's list stays.
+        let mut bad = uri_list(&long_names(40, 0));
+        bad.push(0xff);
+        let seen = gpui_view(&bad);
+        assert_eq!(complete_drop(seen.clone(), Some(&bad)), seen);
     }
 
     #[test]

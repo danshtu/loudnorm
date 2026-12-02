@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use loudnorm_core::engine::{Engine, FfmpegEngine};
+use loudnorm_core::engine::{Engine, FfmpegEngine, PINNED_HASHES};
 use loudnorm_core::instance::{self, InstanceError, InstanceLock};
 use loudnorm_core::journal::{self, Journal};
 use loudnorm_core::queue::{Event, Queue, QueueConfig, default_workers};
+use loudnorm_core::settings::{LoadOutcome, SettingsStore};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -22,6 +23,9 @@ pub struct Backend {
     pub engine: Arc<dyn Engine>,
     pub engine_paths: EnginePaths,
     pub journal: Option<Arc<Journal>>,
+    /// The settings, read on their own thread from the very start of
+    /// launch, so the UI thread never waits on the disk for them.
+    pub settings: std::sync::mpsc::Receiver<LoadOutcome>,
     /// Held until the process exits; the OS releases it then.
     _lock: Option<InstanceLock>,
 }
@@ -37,6 +41,17 @@ impl Backend {
     /// Launch steps 2–4: the instance lock, journal recovery, and the engine
     /// with the journal as its spawn observer.
     pub fn launch() -> Launch {
+        // Settings first, in parallel with everything else (P6: no settings
+        // IO on the UI thread).
+        let (settings_tx, settings) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("settings-load".into())
+            .spawn(move || {
+                let _ = settings_tx.send(SettingsStore::at_default_location().load());
+            });
+        if let Err(e) = spawned {
+            log::error!("settings not loaded: {e}");
+        }
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("loudnorm-core")
@@ -61,10 +76,14 @@ impl Backend {
                     let journal_path = dir.join(journal::FILE_NAME);
                     let (report, journal) = lock.recover(&journal_path, &engine_paths.ffmpeg);
                     log::info!(
-                        "journal {}: swept killed={:?} deleted={:?} errors={:?}",
+                        "journal {}: swept killed={:?} orphans={:?} deleted={:?} ignored_pids={:?} \
+                         ignored_files={:?} errors={:?}",
                         journal_path.display(),
                         report.killed,
+                        report.orphans,
                         report.deleted,
+                        report.ignored_pids,
+                        report.ignored_files,
                         report.errors
                     );
                     (Some(lock), Some(journal))
@@ -87,6 +106,16 @@ impl Backend {
         };
 
         let mut engine = FfmpegEngine::new(&engine_paths.ffmpeg, &engine_paths.ffprobe);
+        // The launch check verifies the exact pinned build where packaging
+        // ships it byte for byte (Linux .deb/AppImage, Windows installer,
+        // dev builds: checked in app-build.yml). macOS signing rewrites the
+        // binaries, so there the check is format + version + test encode;
+        // packaging verifies the hash before signing.
+        if cfg!(not(target_os = "macos"))
+            && let Some(pinned) = PINNED_HASHES
+        {
+            engine = engine.with_pinned_hashes(pinned);
+        }
         if let Some(j) = &journal {
             engine = engine.with_spawn_observer(j.clone());
         }
@@ -95,6 +124,7 @@ impl Backend {
             engine: Arc::new(engine),
             engine_paths,
             journal,
+            settings,
             _lock: lock,
         }))
     }

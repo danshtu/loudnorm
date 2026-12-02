@@ -217,7 +217,8 @@ impl LoudnormApp {
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
                         "Changes are saved as you make them and apply to files \
                                  dropped from now on.",
-                    )),
+                    ))
+                    .child(log_row(cx)),
             )
     }
 
@@ -560,6 +561,42 @@ impl LoudnormApp {
             .update(cx, |st, cx| st.set_value(saved, window, cx));
         cx.notify();
     }
+}
+
+/// "Show log": the local log (decision 10) in the file manager, for bug
+/// reports. The log stays on this computer.
+fn log_row(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let dir = crate::LOG_DIR.get().cloned().flatten();
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            Button::new("show-log")
+                .small()
+                .ghost()
+                .icon(IconName::FolderOpen)
+                .label("Show log")
+                .disabled(dir.is_none())
+                .on_click(move |_, _, cx| {
+                    let Some(dir) = dir.clone() else {
+                        return;
+                    };
+                    let file = dir.join(loudnorm_core::log::FILE_NAME);
+                    log::info!("show log {:?}", file.display().to_string());
+                    if file.is_file() {
+                        cx.reveal_path(&file);
+                    } else {
+                        cx.open_with_system(&dir);
+                    }
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("A record of what the app did, kept on this computer only."),
+        )
 }
 
 fn number_row(

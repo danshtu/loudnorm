@@ -30,6 +30,9 @@ log = "0.4"
 # The app data dir for the instance lock and the crash journal (same crate
 # and version core uses for the settings dir, D-11).
 directories = "6.0.0"
+# GPUI's own URI-list parsing, reproduced exactly for X11 drops
+# (platform::complete_drop). The version GPUI already uses.
+url = "2.5.9"
 
 # Startup guard: probe the Wayland compositor for wl_seat before GPUI
 # connects (GPUI panics without one). The version GPUI already pulls in.
@@ -40,6 +43,14 @@ wayland-client = "=0.31.15"
 # are the versions GPUI already uses.
 x11rb = "0.13.2"
 raw-window-handle = "0.6.2"
+
+# macOS: asking for notification permission before the first batch ends
+# (notify.rs). The versions GPUI's macOS backend already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
 # Headless GPUI window tests (the drop-after-key-press regression test).

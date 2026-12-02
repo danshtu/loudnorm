@@ -44,10 +44,18 @@ impl Autosave {
         let _ = self.tx.send(Request::Save(settings));
     }
 
-    /// Waits up to `timeout` for every save sent so far (at exit).
+    /// Waits up to `timeout` for every save sent so far (at exit). Blocks
+    /// the calling thread; the UI uses [`Autosave::flush_later`].
     pub fn flush(&self, timeout: Duration) -> bool {
+        self.flush_later()
+            .is_some_and(|done| done.recv_timeout(timeout).is_ok())
+    }
+
+    /// Asks for a flush without waiting: the receiver gets `()` once every
+    /// save sent so far is done (`None` if the saver thread is gone).
+    pub fn flush_later(&self) -> Option<mpsc::Receiver<()>> {
         let (ack, done) = mpsc::channel();
-        self.tx.send(Request::Flush(ack)).is_ok() && done.recv_timeout(timeout).is_ok()
+        self.tx.send(Request::Flush(ack)).ok().map(|()| done)
     }
 }
 
