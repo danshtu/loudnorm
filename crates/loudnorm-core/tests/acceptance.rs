@@ -305,7 +305,8 @@ struct UiStats {
 
 /// A plain thread that behaves like the UI thread: every 16 ms it drains
 /// the event channel and asks the queue for its summary, timing both,
-/// until `BatchFinished`.
+/// until `BatchFinished`. (`max_gap` includes the OS's scheduling of this
+/// thread; `max_call` is the time spent in the queue.)
 fn ui_thread(q: Arc<Queue>, mut rx: UnboundedReceiver<Event>) -> std::thread::JoinHandle<UiStats> {
     std::thread::spawn(move || {
         let mut stats = UiStats {
@@ -398,8 +399,13 @@ async fn a02_forty_files_keep_the_ui_thread_free_and_end_with_a_correct_summary(
         "a UI-thread call took {:?}",
         stats.max_call
     );
+    // The gap between two ticks is also how soon the OS runs a sleeping
+    // thread again, which on a loaded CI machine can take a while (206 ms
+    // once on a Windows runner) without any of our code running: only a
+    // sanity bound here. The time spent in our calls is the check above;
+    // the real app's frame latency is measured by the Linux e2e script.
     assert!(
-        stats.max_gap < Duration::from_millis(16 + 100),
+        stats.max_gap < Duration::from_secs(1),
         "the UI thread stalled for {:?}",
         stats.max_gap
     );

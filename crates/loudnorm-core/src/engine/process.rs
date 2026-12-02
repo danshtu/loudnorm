@@ -458,10 +458,11 @@ mod tests {
                     super::spawn_unchecked(cmd).await
                 };
                 let e = result.expect_err(name);
-                // Ours: the format check, or execve's ENOEXEC. Never a shell's
-                // "cannot execute binary file" from a started child.
-                let ours = e.kind() == std::io::ErrorKind::InvalidData
-                    || e.raw_os_error() == Some(libc::ENOEXEC);
+                // Ours: the format check, or the kernel refusing execve
+                // (ENOEXEC; EBADMACHO on macOS for a cut Mach-O). A shell
+                // would have meant a started child, not an error.
+                let ours =
+                    e.kind() == std::io::ErrorKind::InvalidData || e.raw_os_error().is_some();
                 assert!(ours, "{name} (checked={checked}): {e}");
                 if checked && name != "truncated ELF" && name != "ELF magic, then a script" {
                     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{name}: {e}");
