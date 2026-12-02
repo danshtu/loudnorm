@@ -881,3 +881,111 @@ async fn mid_stream_damage_warns_and_never_replaces_the_original() {
     );
     assert!(pipe::partials(dir.path()).is_empty());
 }
+
+/// P6: decoder errors from data **after** the audio (MP3 zero padding or a
+/// Lyrics3 tag, FLAC trailing zeros or an appended ID3v1 tag) no longer
+/// stop overwrite-original; damage inside the audio, even near its end,
+/// still does.
+#[tokio::test(flavor = "multi_thread")]
+async fn overwrite_original_tolerates_junk_after_the_audio_only() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = PipelineCtx::without_journal();
+    let ow = Settings {
+        naming: Naming::OverwriteOriginal,
+        ..Settings::default()
+    };
+    let mp3 = pink(
+        &engine,
+        dir.path(),
+        "src.mp3",
+        &["-c:a", "libmp3lame", "-b:a", "192k"],
+    );
+    let flac = pink(&engine, dir.path(), "src.flac", &["-c:a", "flac"]);
+    let (mp3_bytes, flac_bytes) = (fs::read(&mp3).unwrap(), fs::read(&flac).unwrap());
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, b' ');
+    let lyrics3 = b"LYRICSBEGININD00003110EAL00004some000027LYRICS200".to_vec();
+    let junk: [(&str, &[u8], Vec<u8>); 4] = [
+        ("zero padding.mp3", &mp3_bytes, vec![0u8; 20_000]),
+        ("lyrics3.mp3", &mp3_bytes, [lyrics3, id3v1.clone()].concat()),
+        ("trailing zeros.flac", &flac_bytes, vec![0u8; 20_000]),
+        ("id3v1.flac", &flac_bytes, id3v1),
+    ];
+    for (name, audio, tail) in junk {
+        let input = dir.path().join(name);
+        fs::write(&input, [audio, &tail[..]].concat()).unwrap();
+        let m = engine
+            .measure(&input, &common::STREAMING, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(m.decode_errors > 0, "{name}: the junk is noticed");
+        assert!(m.decode_errors_tail_only, "{name}: only after the audio");
+        let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow.clone()).await;
+        let FileOutcome::Done {
+            output, warnings, ..
+        } = &o
+        else {
+            panic!("{name}: {o:?}")
+        };
+        assert_eq!(output, &input, "{name}: replaced in place");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("after the end of its audio")),
+            "{name}: {warnings:?}"
+        );
+        let after = pipe::remeasure(&*engine, &input).await;
+        assert!(
+            (after.input_i + 14.0).abs() <= TOLERANCE_LU,
+            "{name}: {}",
+            after.input_i
+        );
+    }
+
+    // Damage inside the audio, 2.5 s before its end: still refused.
+    let input = dir.path().join("damaged near the end.mp3");
+    let mut bytes = mp3_bytes.clone();
+    let at = bytes.len() - 60_000;
+    bytes[at..at + 2000].fill(0xff);
+    fs::write(&input, &bytes).unwrap();
+    let m = engine
+        .measure(&input, &common::STREAMING, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(m.decode_errors > 0 && !m.decode_errors_tail_only, "{m:?}");
+    let (o, _) = pipe::run(engine.clone(), &ctx, &input, ow).await;
+    assert_failed(&o, FailureKind::Unreadable);
+    assert_eq!(
+        fs::read(&input).unwrap(),
+        bytes,
+        "the original is untouched"
+    );
+    assert!(pipe::partials(dir.path()).is_empty());
+}
+
+/// P6: a quality-10 Vorbis source is re-encoded at quality 10, not at
+/// `-b:a 400k` (which libvorbis turns into about quality 9.5): the copy is
+/// not lower quality, and its bitrate stays within 1 % of the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quality_10_vorbis_source_keeps_its_bitrate() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let input = pink(
+        &engine,
+        dir.path(),
+        "q10.ogg",
+        &["-c:a", "libvorbis", "-q:a", "10"],
+    );
+    let src = engine.probe(&input).await.unwrap();
+    let (o, _) = pipe::run(
+        engine.clone(),
+        &PipelineCtx::without_journal(),
+        &input,
+        Settings::default(),
+    )
+    .await;
+    let out = engine.probe(&pipe::done_output(&o)).await.unwrap();
+    let (a, b) = (src.bit_rate.unwrap(), out.bit_rate.unwrap());
+    assert!(b * 100 >= a * 99, "source {a} bit/s, copy {b} bit/s");
+}
