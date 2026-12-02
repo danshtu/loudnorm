@@ -1,0 +1,282 @@
+name: Engine
+
+# Builds the pinned minimal LGPL FFmpeg (engine/build-ffmpeg.sh) for every
+# target, smoke-verifies each binary on a native runner, and (on request)
+# publishes them to the GitHub prerelease named in engine/engine.lock.toml.
+#
+# - push touching engine/**: Linux + Windows only (macOS minutes bill at 10x).
+# - workflow_dispatch: pick targets; publish=true needs targets=all and creates
+#   the prerelease. A published tag is never overwritten.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Comma-separated: linux, windows, macos — or all"
+        type: string
+        default: linux,windows
+      publish:
+        description: "Create the prerelease from engine.lock.toml (requires targets=all)"
+        type: boolean
+        default: false
+  push:
+    branches: ["**"]
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Event in the key: a push can never cancel a dispatch (publish) run.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Static musl build inside Alpine; verified on the Ubuntu host and in
+  # Ubuntu 22.04 / Fedora containers.
+  linux:
+    if: github.event_name == 'push' || inputs.targets == 'all' || contains(inputs.targets, 'linux')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/engine-build/src
+          key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
+      - name: Build
+        run: engine/build-ffmpeg.sh --target x86_64-unknown-linux-gnu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-x86_64-unknown-linux-gnu
+          path: target/engine-dist/*
+          if-no-files-found: error
+      - name: Collect the pinned source tarballs
+        run: |
+          mkdir -p target/engine-sources
+          for f in $(engine/build-ffmpeg.sh --list-sources); do
+            cp "target/engine-build/src/$f" target/engine-sources/
+          done
+          ls -l target/engine-sources
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-sources
+          path: target/engine-sources/*
+          if-no-files-found: error
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: engine-ubuntu
+      - name: Verify (native)
+        run: cargo xtask verify-engine --target x86_64-unknown-linux-gnu --dir target/engine-dist --skip-hash
+      - name: Run on Ubuntu 22.04 and Fedora
+        run: |
+          for image in ubuntu:22.04 fedora:latest; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD/target/engine-dist:/e:ro" "$image" sh -euc '
+              cat /etc/os-release | grep PRETTY_NAME
+              /e/ffprobe-x86_64-unknown-linux-gnu -hide_banner -version | head -1
+              /e/ffmpeg-x86_64-unknown-linux-gnu -hide_banner -nostdin -f lavfi \
+                -i sine=frequency=1000:sample_rate=48000:duration=10 \
+                -af volume=0.8,loudnorm=print_format=json -f null - 2>&1 | grep input_i'
+            echo "::endgroup::"
+          done
+
+  # mingw-w64 cross-build on Linux (Linux minutes are 1x, Windows 2x).
+  windows-build:
+    if: github.event_name == 'push' || inputs.targets == 'all' || contains(inputs.targets, 'windows')
+    # Pinned (not ubuntu-latest): the distro's mingw-w64 runtime and GCC are
+    # linked into the .exe, and engine/LICENSES/README.md names their versions.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/engine-build/src
+          key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mingw-w64 nasm
+      - name: Build
+        run: engine/build-ffmpeg.sh --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-x86_64-pc-windows-msvc
+          path: target/engine-dist/*
+          if-no-files-found: error
+
+  windows-verify:
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-x86_64-pc-windows-msvc
+          path: target/engine-dist
+      - id: tc
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: engine-windows
+      - name: Verify (native)
+        run: cargo xtask verify-engine --target x86_64-pc-windows-msvc --dir target/engine-dist --skip-hash
+
+  # Both macOS targets in one job; x86_64 is cross-compiled and verified
+  # under Rosetta on the same arm64 runner.
+  macos:
+    if: github.event_name == 'workflow_dispatch' && (inputs.targets == 'all' || contains(inputs.targets, 'macos'))
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/engine-build/src
+          key: engine-src-${{ hashFiles('engine/engine.lock.toml') }}
+      - name: Install tools
+        run: |
+          brew install nasm pkgconf
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+      - name: Build aarch64-apple-darwin
+        run: engine/build-ffmpeg.sh --target aarch64-apple-darwin
+      - name: Build x86_64-apple-darwin
+        run: engine/build-ffmpeg.sh --target x86_64-apple-darwin
+      - name: Check architecture and minimum macOS
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            want=$([ "$t" = aarch64-apple-darwin ] && echo arm64 || echo x86_64)
+            for p in ffmpeg ffprobe; do
+              f="target/engine-dist/$p-$t"
+              archs="$(lipo -archs "$f")"
+              minos="$(vtool -show-build "$f" | awk '/minos/ {print $2}')"
+              echo "$f: archs=$archs minos=$minos"
+              [ "$archs" = "$want" ] && [ "$minos" = "11.0" ]
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-aarch64-apple-darwin
+          path: target/engine-dist/*-aarch64-apple-darwin*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-x86_64-apple-darwin
+          path: target/engine-dist/*-x86_64-apple-darwin*
+          if-no-files-found: error
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: engine-macos
+      - name: Verify aarch64 (native)
+        run: cargo xtask verify-engine --target aarch64-apple-darwin --dir target/engine-dist --skip-hash
+      - name: Verify x86_64 (Rosetta)
+        run: cargo xtask verify-engine --target x86_64-apple-darwin --dir target/engine-dist --skip-hash
+
+  # The published prerelease must match the lock: download every target's
+  # assets and check their SHA-256 (skipped until the lock has hashes).
+  lock-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: pinned
+        run: |
+          if grep -Eq '^ffmpeg_sha256 = "[0-9a-f]{64}"' engine/engine.lock.toml; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Lock has no binary hashes yet; nothing to check."
+          fi
+      - id: tc
+        if: steps.pinned.outputs.yes == 'true'
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        if: steps.pinned.outputs.yes == 'true'
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.pinned.outputs.yes == 'true'
+        with:
+          shared-key: engine-ubuntu
+      - name: Fetch and verify every target
+        if: steps.pinned.outputs.yes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for t in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo xtask fetch-engine --target "$t"
+          done
+          cargo xtask verify-engine --target x86_64-unknown-linux-gnu
+
+  publish:
+    needs: [linux, windows-verify, macos]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.targets == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-*
+          path: dist
+          merge-multiple: true
+      - name: Create prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          lock() { awk -v t="[$1]" -v k="$2" '/^\[/ {s=($0==t); next} s && $1==k {gsub(/"/,"",$3); print $3; exit}' engine/engine.lock.toml; }
+          tag="$(lock ffmpeg release_tag)"
+          version="$(lock ffmpeg version)"
+          case "$tag" in engine-ffmpeg-"$version"-r[0-9]*) ;; *) echo "bad tag $tag"; exit 1 ;; esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag already exists; bump [ffmpeg] revision in engine.lock.toml"
+            exit 1
+          fi
+          for t in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin; do
+            for k in ffmpeg_asset ffprobe_asset; do
+              a="$(lock "targets.$t" "$k")"
+              test -f "dist/$a" || { echo "missing dist/$a"; exit 1; }
+            done
+          done
+          cp engine/build-ffmpeg.sh engine/engine.lock.toml dist/
+          for f in $(engine/build-ffmpeg.sh --list-sources); do
+            test -f "dist/$f" || { echo "missing source dist/$f"; exit 1; }
+          done
+          # Every attached asset, binaries and sources alike.
+          (cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
+          {
+            echo "Minimal LGPL-2.1-or-later FFmpeg $version build for Loudnorm (internal; not an app release)."
+            echo
+            echo "Built by \`engine/build-ffmpeg.sh\` at ${GITHUB_SHA} (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+            echo "The exact corresponding sources (FFmpeg, lame, libogg, libvorbis, opus tarballs) are attached."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Engine: FFmpeg $version ($tag)" --notes-file notes.md dist/*

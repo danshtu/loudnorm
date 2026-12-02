@@ -1,0 +1,58 @@
+[package]
+name = "loudnorm-app"
+description = "Loudnorm: the desktop app (GPUI interface over loudnorm-core)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+default-run = "loudnorm"
+
+[[bin]]
+name = "loudnorm"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+loudnorm-core = { path = "../crates/loudnorm-core" }
+# UI (D-12): exact pins, bumped only deliberately. gpui-kit 0.11.0 is
+# Longbridge's component library plus a facade over GPUI; it pins the
+# gpui-pre snapshot itself (zed@f126950) and enables both the Wayland and
+# X11 backends. `gpui-pre` is listed only to pin it here as well; the code
+# reaches GPUI through `gpui_kit`. The `gpui-fast` fork feature stays off.
+gpui-kit = "=0.11.0"
+gpui-pre-pin = { package = "gpui-pre", version = "=0.3.14" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+# Paths without the Windows `\\?\` verbatim prefix.
+dunce = "=1.0.5"
+log = "0.4"
+# The app data dir for the instance lock and the crash journal (same crate
+# and version core uses for the settings dir, D-11).
+directories = "6.0.0"
+# GPUI's own URI-list parsing, reproduced exactly for X11 drops
+# (platform::complete_drop). The version GPUI already uses.
+url = "2.5.9"
+
+# Startup guard: probe the Wayland compositor for wl_seat before GPUI
+# connects (GPUI panics without one). The version GPUI already pulls in.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "=0.31.15"
+# X11 drops: GPUI reads only the first 4 KB of the dropped URI list; the app
+# reads the rest from the same window property (platform::x11_drop). Both
+# are the versions GPUI already uses.
+x11rb = "0.13.2"
+raw-window-handle = "0.6.2"
+
+# macOS: asking for notification permission before the first batch ends
+# (notify.rs). The versions GPUI's macOS backend already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter"] }
+
+[dev-dependencies]
+# Headless GPUI window tests (the drop-after-key-press regression test).
+# Dev-only: release builds do not get the test-support feature.
+gpui-kit = { version = "=0.11.0", features = ["test-support"] }
