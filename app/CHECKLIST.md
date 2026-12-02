@@ -17,7 +17,7 @@ Use the green `app-build.yml` run linked in the phase 5 pull request (Actions â†
 
 | OS | Artifact (zip) | File inside |
 |---|---|---|
-| macOS (Apple silicon) | `app-macos` | `packages/Loudnorm_0.1.0_aarch64.dmg` |
+| macOS (Apple silicon) | `app-macos-aarch64-apple-darwin` | `packages/Loudnorm_0.1.0_aarch64.dmg` |
 | Windows 11 x64 | `app-windows` | `packages/loudnorm_0.1.0_x64-setup.exe` |
 
 ## 1. Install (unsigned app workaround, D-10)
