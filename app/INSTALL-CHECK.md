@@ -78,7 +78,7 @@ Then:
 
 1. Note the file's checksum: `shasum -a 256 <file>` (macOS), `sha256sum <file>` (Linux), `Get-FileHash <file>` (Windows).
 2. Drag the file from Finder / Explorer / the file manager onto the Loudnorm window. Change no settings.
-3. The row goes through **Measuring** and **Normalizing N %** to **Done**, showing the loudness before (about −23 LUFS for the generated tone) and after (**−14.0 LUFS**).
+3. The row goes through **Measuring** and **Normalizing N %** to **Done**, showing the loudness before (about **−41 LUFS** for the generated tone; the pinned engine measures −41.05) and after (**−14.0 LUFS**).
 4. Next to the original there is now `tést 音楽 one_normalized.wav`.
 5. The original is untouched: its checksum is the same as in step 1.
 6. Optional, the loudness of the copy, measured by the bundled engine (use the same `ffmpeg` path as above): `<ffmpeg> -hide_banner -i "<copy>" -af loudnorm=print_format=json -f null - 2>&1 | grep input_i` (Windows: `| Select-String input_i`). It must be within −14 ±0.5.
@@ -98,8 +98,8 @@ Then:
 Quit Loudnorm first.
 
 - **macOS:** drag `/Applications/Loudnorm.app` to the Trash. Settings and the log stay in `~/Library/Application Support/io.github.danshtu.loudnorm/`; delete that folder too for a clean next install.
-- **Windows:** **Settings → Apps → Installed apps → Loudnorm → Uninstall**. Afterwards `%LOCALAPPDATA%\Loudnorm` is gone or empty, and the Start-menu entry is gone.
-- **`.deb`:** `sudo apt remove loudnorm`. Afterwards `/usr/lib/loudnorm` and `/usr/bin/loudnorm` are gone.
+- **Windows:** **Settings → Apps → Installed apps → Loudnorm → Uninstall**. Afterwards `%LOCALAPPDATA%\Loudnorm` is gone or empty, and the Start-menu entry is gone. Settings and the log stay in `%APPDATA%\danshtu\loudnorm\` (`config\settings.json`, `data\logs\`); delete that folder too for a clean next install.
+- **`.deb`:** `sudo apt remove loudnorm`. Afterwards `/usr/lib/loudnorm` and `/usr/bin/loudnorm` are gone. Settings (`~/.config/loudnorm/`) and the log (`~/.local/share/loudnorm/`) stay; delete them too for a clean next install (the AppImage uses the same folders).
 - **AppImage:** delete the file (and `squashfs-root` if you extracted it).
 
 | | Mac arm64 | Mac x86_64 | Windows 11 | Ubuntu `.deb` | Ubuntu AppImage | Fedora AppImage |
