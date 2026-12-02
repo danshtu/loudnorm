@@ -1,4 +1,4 @@
-# Loudnorm P5: owner checklist (macOS and Windows)
+# Loudnorm: owner checklist (macOS and Windows)
 
 The phase 5 gate is "the full flow in handoff §3 works by hand on each platform". Agents ran it on Linux, Wayland and X11, with real drags from a file manager (see the PR). This checklist is the same flow on your **Mac** and your **Windows 11 VM**. It is also the first interactive Windows check of GPUI (D-12). The lead decides the gate after you run it.
 
@@ -252,4 +252,72 @@ Log lines: `close requested, busy=1`, `close prompt answer=keep working`, `close
 
 ---
 
-Notifications ("notify when batch completes") are phase 6: the switch in Settings only saves the choice for now.
+# Phase 6 additions (handoff §7 on macOS and Windows)
+
+These are the §7 checks that need a person on macOS and Windows. Everything else in §7 runs automatically on both in CI (`docs/ACCEPTANCE.md`). Use the builds of the `app-build.yml` run linked in the phase 6 pull request, and keep the log running as in step 3.
+
+## 15. The batch notification
+
+1. Turn **Notify when a batch completes** on (it is on by default).
+2. Drop `loudnorm test`'s 7 items, then **click Finder / Explorer right away** so Loudnorm is in the background.
+3. **macOS:** the first time, macOS asks whether Loudnorm may send notifications, as the batch starts. Click **Allow**. Log: `notification permission: granted`.
+4. When the batch ends, a notification **Loudnorm — 4 of 5 done, 1 failed** appears. Log: `notification: Loudnorm: 4 of 5 done, 1 failed`. Clicking it brings the Loudnorm window back.
+5. Drop one file again and keep Loudnorm **in front**: no notification this time (log: `no notification (… window active=true …)`).
+6. **macOS only, refusal:** in System Settings → Notifications → Loudnorm, turn notifications off. Run another batch in the background: nothing appears, and the app shows no error.
+
+| | Mac | Windows |
+|---|---|---|
+| Permission asked when the batch starts (Mac) | ☐ Pass ☐ Fail | — |
+| Notification in the background, with the summary | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| None while in front | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Refused quietly (Mac) | ☐ Pass ☐ Fail | — |
+| Screenshot | `step15-mac.png` | `step15-win.png` |
+
+## 16. Show log
+
+Open Settings, scroll to the bottom and click **Show log**. Finder / Explorer opens the log folder with **`loudnorm.log` selected**. Open it: the first lines of this run say `Loudnorm 0.1.0 on macOS …` / `… Windows …`, the engine line says `engine launch check: format ffmpeg=Mach-O …; SHA-256 not checked; test encode ok` (Mac) or `format ffmpeg=PE …; SHA-256 matches the pinned x86_64-pc-windows-msvc build; test encode ok` (Windows), and `broken.wav`'s failure is listed with its detail.
+
+| | Mac | Windows |
+|---|---|---|
+| Log folder opens, `loudnorm.log` selected | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Version, OS, engine check and the failure are in it | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+
+## 17. Forty files
+
+Make 40 copies of `tést 音楽 file (1).wav` with long names (macOS: `for i in $(seq -w 1 40); do cp "$d/tést 音楽 file (1).wav" "$HOME/Desktop/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号$i.wav"; done` after `mkdir ~/Desktop/many`; Windows: the same idea in PowerShell). Drop all 40 at once. While they run, move and resize the window and open Settings: it reacts at once. The summary ends **40 of 40 done**. Log: `ui latency during the batch: … longest stall N ms`; write N down (under 100 is a pass).
+
+| | Mac | Windows |
+|---|---|---|
+| 40 rows, all done, window responsive | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Longest stall (ms) | | |
+
+## 18. A 3-hour file
+
+Drop `long take.flac` (step 2) and wait: the row shows **Measuring…** with a spinner or a seconds counter for a few minutes, then **Normalizing N %** with the percentage going up steadily. Around 20–50 %, click its **×**: the row turns **Cancelled** within a second, and there is no `.long take….partial.flac` and no `long take_normalized.flac` on the Desktop (show hidden files as in step 12).
+
+| | Mac | Windows |
+|---|---|---|
+| Measuring shown, then a rising percentage | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| × cancels within a second, nothing left | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+
+## 19. Force-quit, and quits without the prompt
+
+1. Drop `long take.flac` and wait for **Normalizing**. Force-quit Loudnorm: macOS **Activity Monitor → Loudnorm → Force Quit**; Windows **Task Manager → Loudnorm → End task**.
+2. Windows: Task Manager shows no `ffmpeg.exe` any more. macOS: Activity Monitor may still show `ffmpeg` (macOS has no way to stop it with the app, D-30); that is expected until step 3.
+3. Start Loudnorm again. The hidden `.long take.loudnorm-….partial.flac` on the Desktop is gone, and so is any `ffmpeg` process. Log: `journal …: swept killed=[…] orphans=[…] deleted=[…partial.flac]`.
+4. **macOS only:** drop `long take.flac` again and, while it measures, quit from the **Dock** (right-click the icon → Quit). There is no prompt (macOS does not let the app ask there); the app waits up to 3 s for its engine to stop. Log: `quit: queue closed clean=true`. No partial file is left; start the app once more to see a clean sweep.
+
+| | Mac | Windows |
+|---|---|---|
+| Next launch: no partial file, no ffmpeg | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
+| Dock quit leaves nothing (Mac) | ☐ Pass ☐ Fail | — |
+
+## 20. Deleting the settings file
+
+Quit, delete the settings file, start again: every setting is back to its default and the "Works on the first drop" note shows again.
+- macOS: `rm ~/Library/Application\ Support/io.github.danshtu.loudnorm/settings.json`
+- Windows: `Remove-Item "$env:APPDATA\danshtu\loudnorm\config\settings.json"`
+
+| | Mac | Windows |
+|---|---|---|
+| Defaults and the note are back | ☐ Pass ☐ Fail | ☐ Pass ☐ Fail |
