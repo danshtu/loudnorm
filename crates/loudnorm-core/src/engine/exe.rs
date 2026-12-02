@@ -5,10 +5,9 @@
 //! - [`sha256_file`] hashes it, for the comparison with the pinned build
 //!   ([`super::PINNED_HASHES`]).
 //!
-//! The spawner refuses anything that is not a native executable or a `#!`
-//! script before it starts it: on Unix, `execvp` hands a file the kernel
-//! cannot run (`ENOEXEC`) to `/bin/sh`, so a damaged or garbage `ffmpeg`
-//! would otherwise be run as a shell script.
+//! The spawner refuses anything that is not a native executable before it
+//! starts it ([`check_runnable`]); on Unix it then execs with `execve`,
+//! which never hands a file to `/bin/sh` (see `process.rs`).
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -25,8 +24,8 @@ pub enum ExeFormat {
     MachO,
     /// Windows (`MZ` header with a `PE\0\0` signature).
     Pe,
-    /// A `#!` script, run by the interpreter it names (never by the
-    /// `/bin/sh` fallback). Tests use these as stand-in engines.
+    /// A `#!` script. Recognised only to be refused: the engine is always
+    /// a native binary.
     Script,
 }
 
@@ -48,6 +47,16 @@ impl ExeFormat {
             Self::MachO => "Mach-O",
             Self::Pe => "PE",
             Self::Script => "#! script",
+        }
+    }
+
+    /// The name with its article: "an ELF", "a Mach-O".
+    pub const fn with_article(self) -> &'static str {
+        match self {
+            Self::Elf => "an ELF",
+            Self::MachO => "a Mach-O",
+            Self::Pe => "a PE",
+            Self::Script => "a #! script",
         }
     }
 }
@@ -124,10 +133,11 @@ pub fn resolve_program(program: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Refuses to start a file the OS would not run as a program by itself
-/// (see the module docs): only this OS's native format and `#!` scripts
-/// pass. `InvalidData` names the problem; unreadable or missing files pass,
-/// so the spawn reports them as usual.
+/// Refuses to start anything but an executable of this OS's own format:
+/// no `#!` script, no text, no foreign binary. `InvalidData` names the
+/// problem. A missing file passes, so the spawn reports it as usual; an
+/// unreadable one passes too (exec may still be allowed), and the spawn
+/// decides.
 pub fn check_runnable(program: &Path) -> io::Result<()> {
     let Some(path) = resolve_program(program) else {
         return Ok(());
@@ -135,14 +145,16 @@ pub fn check_runnable(program: &Path) -> io::Result<()> {
     let Ok(head) = read_head(&path) else {
         return Ok(());
     };
+    let native = ExeFormat::native();
     match detect(&head) {
-        Some(f) if f == ExeFormat::native() || f == ExeFormat::Script => Ok(()),
+        Some(f) if f == native => Ok(()),
         Some(other) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "{} is a {} executable, which this system cannot run",
+                "{} is {} file, not {} executable",
                 path.display(),
-                other.name()
+                other.with_article(),
+                native.with_article()
             ),
         )),
         None => Err(io::Error::new(
@@ -150,7 +162,7 @@ pub fn check_runnable(program: &Path) -> io::Result<()> {
             format!(
                 "{} is not a program (no {} header; {} bytes)",
                 path.display(),
-                ExeFormat::native().name(),
+                native.name(),
                 std::fs::metadata(&path).map_or(0, |m| m.len())
             ),
         )),
@@ -213,9 +225,10 @@ mod tests {
         let e = check_runnable(&garbage).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert!(e.to_string().contains("is not a program"), "{e}");
-        // A script with a #! line runs through its interpreter: allowed.
+        // A #! script is refused too: the engine is a native binary.
         std::fs::write(&garbage, b"#!/bin/sh\ntrue\n").unwrap();
-        check_runnable(&garbage).unwrap();
+        let e = check_runnable(&garbage).unwrap_err();
+        assert!(e.to_string().contains("is a #! script file"), "{e}");
         // Programs found in PATH are checked too.
         check_runnable(Path::new("sh")).unwrap();
         // Missing files are left to the spawn to report.

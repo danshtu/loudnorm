@@ -220,7 +220,7 @@ jobs:
             grep -q 'engine broken: the engine at .*/usr/libexec/loudnorm/ffmpeg is damaged' "$OUT/linux-damaged-$kind.log"
             test ! -e "$RUNNER_TEMP/cwd-$kind/stray-file"
           done
-          grep -q 'it is not a ELF executable' "$OUT/linux-damaged-garbage.log"
+          grep -q 'it is not an ELF executable' "$OUT/linux-damaged-garbage.log"
           grep -q 'is not the pinned build' "$OUT/linux-damaged-modified.log"
           kill "$xvfb" || true
       - name: The packaged engine processes audio (§7 acceptance tests)

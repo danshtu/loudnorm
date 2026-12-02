@@ -202,11 +202,56 @@ async fn self_check_times_out_a_hanging_encode() {
     let t0 = std::time::Instant::now();
     match engine.self_check().await {
         Err(EngineError::Damaged { problem, .. }) => {
-            assert!(problem.contains("did not finish"), "{problem}");
+            assert!(problem.contains("within 1 ms"), "{problem}");
         }
         other => panic!("expected Damaged, got {other:?}"),
     }
     assert!(t0.elapsed() < Duration::from_secs(5));
+}
+
+/// A native program that never answers `-version` fails the launch check
+/// within the limit, and is stopped. (Built from one line of C: every
+/// standard tool rejects `-version` and exits.)
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn self_check_times_out_a_hanging_version() {
+    use std::io::Write as _;
+    let Some((_, ffprobe)) = common::engine_paths() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("ffmpeg");
+    let cc = std::process::Command::new("cc")
+        .args(["-x", "c", "-", "-o"])
+        .arg(&fake)
+        .stdin(std::process::Stdio::piped())
+        .spawn();
+    let Ok(mut cc) = cc else {
+        eprintln!("SKIPPING: no C compiler to build the hanging stand-in");
+        return;
+    };
+    cc.stdin
+        .take()
+        .unwrap()
+        .write_all(b"#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+        .unwrap();
+    assert!(cc.wait().unwrap().success());
+    let engine =
+        FfmpegEngine::new(&fake, ffprobe).with_self_test_timeout(Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
+    match engine.self_check().await {
+        Err(EngineError::Damaged { path, problem }) => {
+            assert_eq!(path, fake);
+            assert!(
+                problem.contains("`-version` did not answer within 500 ms"),
+                "{problem}"
+            );
+        }
+        other => panic!("expected Damaged, got {other:?}"),
+    }
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    let marker = fake.to_string_lossy().into_owned();
+    assert!(common::procs::find_by_arg(&marker, Duration::ZERO).is_none());
 }
 
 #[tokio::test]

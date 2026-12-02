@@ -21,8 +21,9 @@ use super::{
     count_decode_errors, probe, process,
 };
 
-/// How long the launch check's test encode may take. It encodes one second
-/// of audio, which takes well under 100 ms on any machine the app runs on.
+/// How long each launch-check run may take: each `-version` and the test
+/// encode. Encoding one second of audio takes well under 100 ms on any
+/// machine the app runs on.
 pub const SELF_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ffprobe output larger than this is refused ([`EngineError::Parse`]).
@@ -72,7 +73,7 @@ impl FfmpegEngine {
         }
     }
 
-    /// Changes the launch check's test-encode limit (tests).
+    /// Changes the launch check's per-run limit (tests).
     #[must_use]
     pub fn with_self_test_timeout(mut self, limit: Duration) -> Self {
         self.self_test_timeout = limit;
@@ -431,20 +432,47 @@ fn parse_version(name: &str, stdout: &[u8]) -> Option<String> {
     Some(v.to_owned())
 }
 
+/// [`run`] with a time limit: `Ok(None)` if the child had to be stopped
+/// (it is killed and reaped before this returns).
+async fn run_limited(
+    program: &Path,
+    args: &[OsString],
+    stdout: Stdout,
+    observe: Observe<'_>,
+    limit: Duration,
+) -> Result<Option<Finished>, EngineError> {
+    let cancel = CancellationToken::new();
+    let timer = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            cancel.cancel();
+        })
+    };
+    let result = run(program, args, stdout, Some(&cancel), observe).await;
+    timer.abort();
+    match result {
+        Ok(f) => Ok(Some(f)),
+        Err(EngineError::Cancelled) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `<program> -version` within `limit` (launch check step 3).
 async fn version(
     program: &Path,
     name: &'static str,
     observe: Observe<'_>,
+    limit: Duration,
 ) -> Result<String, EngineError> {
-    let f = run(
-        program,
-        &[OsString::from("-version")],
-        Stdout::All,
-        None,
-        observe,
-    )
-    .await?
-    .check()?;
+    let args = [OsString::from("-version")];
+    let Some(f) = run_limited(program, &args, Stdout::All, observe, limit).await? else {
+        return Err(EngineError::Damaged {
+            path: program.to_owned(),
+            problem: format!("`-version` did not answer within {} ms", limit.as_millis()),
+        });
+    };
+    let f = f.check()?;
     match f.stdout.as_deref().and_then(|out| parse_version(name, out)) {
         Some(v) => Ok(v),
         None => Err(f.parse_error("engine version")),
@@ -548,16 +576,19 @@ impl Engine for FfmpegEngine {
         .map_err(|e| EngineError::Spawn(std::io::Error::other(e)))??;
 
         // 3. Both run and are the pinned version.
+        let limit = self.self_test_timeout;
         let ffmpeg_version = version(
             &self.ffmpeg,
             "ffmpeg",
             self.spawned(&self.ffmpeg, SpawnKind::Version),
+            limit,
         )
         .await?;
         let ffprobe_version = version(
             &self.ffprobe,
             "ffprobe",
             self.spawned(&self.ffprobe, SpawnKind::Version),
+            limit,
         )
         .await?;
         check_versions(&[&ffmpeg_version, &ffprobe_version])?;
@@ -585,13 +616,21 @@ impl Engine for FfmpegEngine {
 }
 
 impl FfmpegEngine {
-    /// After a measure pass that saw decoder errors: decodes `input` again
-    /// up to [`TAIL_WINDOW_US`] before the end of the audio it decoded
-    /// (`decoded_us`), and returns `true` if that stretch has no errors, so
-    /// they all came from data after the audio. The input-side `-t` stops
-    /// the demuxer there, so junk at the end of the file is never read.
-    /// Anything unclear (no decoded length, a short file, a failed run)
-    /// returns `false`, which keeps the cautious behaviour.
+    /// After a measure pass that saw decoder errors: `true` only if all of
+    /// them came from data after the audio. Two conditions, both needed:
+    ///
+    /// 1. **The whole audio was decoded:** the decoded length (`decoded_us`)
+    ///    is within [`TAIL_WINDOW_US`] of the length the file declares in
+    ///    its own headers ([`super::declared::declared_duration`]). A file
+    ///    cut short or damaged over its second half decodes to less and
+    ///    fails here. No declared length → `false`.
+    /// 2. **No error inside it:** a second decode, stopped by an input-side
+    ///    `-t` [`TAIL_WINDOW_US`] before the end, has no decoder error (the
+    ///    demuxer never reaches the junk at the end).
+    ///
+    /// So damage confined to the last half second of the audio is the
+    /// accepted risk. Anything unclear returns `false`, which keeps the
+    /// cautious behaviour.
     async fn errors_only_after_audio(
         &self,
         input: &Path,
@@ -601,6 +640,15 @@ impl FfmpegEngine {
         let Some(decoded_us) = decoded_us.filter(|&us| us > 3 * TAIL_WINDOW_US) else {
             return Ok(false);
         };
+        let Ok(probe) = self.probe(input).await else {
+            return Ok(false);
+        };
+        let Some(declared) = super::declared::declared_duration(input, &probe) else {
+            return Ok(false);
+        };
+        if (declared * 1e6 - decoded_us as f64).abs() > TAIL_WINDOW_US as f64 {
+            return Ok(false);
+        }
         let body_secs = (decoded_us - TAIL_WINDOW_US) as f64 / 1e6;
         let mut args = os(&["-hide_banner", "-nostdin", "-t"]);
         args.push(num(body_secs).into());
@@ -634,33 +682,14 @@ impl FfmpegEngine {
             "-",
         ]);
         let started = Instant::now();
-        let cancel = CancellationToken::new();
         let limit = self.self_test_timeout;
-        let timer = {
-            let cancel = cancel.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(limit).await;
-                cancel.cancel();
-            })
-        };
-        let result = run(
-            &self.ffmpeg,
-            &args,
-            Stdout::Tail,
-            Some(&cancel),
-            self.spawned(&self.ffmpeg, SpawnKind::SelfTest),
-        )
-        .await;
-        timer.abort();
-        let finished = match result {
-            Ok(f) => f,
-            Err(EngineError::Cancelled) => {
-                return Err(damaged(format!(
-                    "a 1 s test encode did not finish within {} ms",
-                    limit.as_millis()
-                )));
-            }
-            Err(e) => return Err(e),
+        let observe = self.spawned(&self.ffmpeg, SpawnKind::SelfTest);
+        let Some(finished) = run_limited(&self.ffmpeg, &args, Stdout::Tail, observe, limit).await?
+        else {
+            return Err(damaged(format!(
+                "a 1 s test encode did not finish within {} ms",
+                limit.as_millis()
+            )));
         };
         judge_test_encode(
             finished.status.success(),
@@ -715,15 +744,15 @@ fn verify_file(path: &Path, sha256: Option<&str>) -> Result<ExeFormat, EngineErr
         Some(f) if f == native => {}
         Some(other) => {
             return Err(damaged(format!(
-                "it is a {} file, not a {} executable",
-                other.name(),
-                native.name()
+                "it is {} file, not {} executable",
+                other.with_article(),
+                native.with_article()
             )));
         }
         None => {
             return Err(damaged(format!(
-                "it is not a {} executable ({} bytes)",
-                native.name(),
+                "it is not {} executable ({} bytes)",
+                native.with_article(),
                 std::fs::metadata(path).map_or(0, |m| m.len())
             )));
         }
