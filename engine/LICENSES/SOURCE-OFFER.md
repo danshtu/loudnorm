@@ -56,13 +56,13 @@ versions are recorded in each release's `buildinfo-<triple>.txt`.
   `buildinfo-<triple>.txt` files and a `SHA256SUMS` file.
 - **Upstream.** The tarballs are also available from their original URLs,
   listed in `engine/engine.lock.toml`; check them against the SHA-256 values.
-- **On request.** While the Loudnorm repository is private, its releases are
-  only visible to the people it is shared with; anyone who received Loudnorm
-  can ask the owner for the source. For at least three years after we last
-  distribute a given Loudnorm version, we will provide the same corresponding
-  source on request, for no more than the cost of physically providing it.
-  Contact: the owner of the Loudnorm project (the person who gave you the
-  app), or its issue tracker once the repository is public.
+- **The repository.** The Loudnorm repository is public: `engine/` holds the
+  build script, the lock file and this folder, and its history holds the
+  copy of `build-ffmpeg.sh` that built each engine release.
+- **On request.** For at least three years after we last distribute a given
+  Loudnorm version, we will provide the same corresponding source on request,
+  for no more than the cost of physically providing it. Contact: the
+  Loudnorm project, through its issue tracker.
 
 ## Rebuilding
 
