@@ -429,8 +429,8 @@ pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
 
 /// Kills every process running `bundled` (canonical path) whose owning app,
 /// named by [`crate::engine::OWNER_ENV`] in its environment, is gone: that
-/// PID is not running, or is a newer process than the engine (the PID was
-/// reused). Processes without the variable (someone running the bundled
+/// PID is not running, is a zombie (dead, not yet reaped), or is a newer
+/// process than the engine (the PID was reused). Processes without the variable (someone running the bundled
 /// ffmpeg by hand) and those of a live app are left alone.
 fn kill_orphans(bundled: &Path, report: &mut SweepReport) {
     use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
@@ -483,9 +483,9 @@ fn kill_orphans(bundled: &Path, report: &mut SweepReport) {
         if owner == me || report.killed.contains(&pid.as_u32()) {
             continue;
         }
-        let owner_alive = sys
-            .process(sysinfo::Pid::from_u32(owner))
-            .is_some_and(|o| o.start_time() <= process.start_time());
+        let owner_alive = sys.process(sysinfo::Pid::from_u32(owner)).is_some_and(|o| {
+            o.status() != ProcessStatus::Zombie && o.start_time() <= process.start_time()
+        });
         let owner_alive = owner_alive || {
             // Not refreshed above unless it also runs ffmpeg: look it up.
             let mut one = System::new().ok();
@@ -635,6 +635,62 @@ mod tests {
         let r = sweep_at(&path, Path::new("/nonexistent/ffmpeg"));
         assert_eq!(r.killed, Vec::<u32>::new());
         assert_eq!(r.ignored_pids, [std::process::id()]);
+    }
+
+    /// The owner sweep (P6 review): a bundled-engine process whose app is
+    /// dead or a zombie is killed; one whose app lives, one without the
+    /// variable, and one running another program are left alone.
+    #[cfg(unix)]
+    #[test]
+    fn orphaned_engines_are_found_by_their_owner() {
+        use std::process::{Child, Command};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = crate::engine::exe::resolve_program(Path::new("sleep")).unwrap();
+        let bundled = dir.path().join("ffmpeg");
+        let other = dir.path().join("other-tool");
+        fs::copy(&sleep, &bundled).unwrap();
+        fs::copy(&sleep, &other).unwrap();
+
+        let mut dead = Command::new("true").spawn().unwrap();
+        dead.wait().unwrap();
+        // Exits at once and is never reaped: a zombie.
+        let mut zombie = Command::new("true").spawn().unwrap();
+        let mut live = Command::new(&sleep).arg("30").spawn().unwrap();
+        let engine = |exe: &Path, owner: Option<u32>| -> Child {
+            let mut c = Command::new(exe);
+            c.arg("30");
+            match owner {
+                Some(o) => c.env(crate::engine::OWNER_ENV, o.to_string()),
+                None => c.env_remove(crate::engine::OWNER_ENV),
+            };
+            c.spawn().unwrap()
+        };
+        let mut dead_owner = engine(&bundled, Some(dead.id()));
+        let mut zombie_owner = engine(&bundled, Some(zombie.id()));
+        let mut live_owner = engine(&bundled, Some(live.id()));
+        let mut no_owner = engine(&bundled, None);
+        let mut other_exe = engine(&other, Some(dead.id()));
+        std::thread::sleep(Duration::from_millis(300));
+
+        let r = sweep_at(&dir.path().join(FILE_NAME), &bundled);
+        let mut orphans = r.orphans.clone();
+        orphans.sort_unstable();
+        let mut expected = vec![dead_owner.id(), zombie_owner.id()];
+        expected.sort_unstable();
+        assert_eq!(orphans, expected, "{r:?}");
+        assert!(r.errors.is_empty(), "{r:?}");
+        assert!(dead_owner.try_wait().unwrap().is_some(), "killed");
+        assert!(zombie_owner.try_wait().unwrap().is_some(), "killed");
+        for c in [&mut live_owner, &mut no_owner, &mut other_exe] {
+            assert!(c.try_wait().unwrap().is_none(), "left alone");
+        }
+        for c in [&mut live_owner, &mut no_owner, &mut other_exe, &mut live] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = zombie.wait();
     }
 
     #[test]

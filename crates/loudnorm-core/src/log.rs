@@ -194,40 +194,41 @@ pub fn startup_line(app_version: &str) -> String {
 
 /// An engine error detail with the values of the file's tags removed.
 ///
-/// FFmpeg lists a file's tags under a `Metadata:` line, one `key : value`
-/// per deeper-indented line (titles, artists, comments, lyrics). Those are
-/// file contents, so their values become `[redacted]`; everything else
-/// (paths, codec lines, errors) is kept.
+/// FFmpeg lists a file's tags under a `Metadata:` line, one indented
+/// `key : value` per tag (titles, artists, comments, lyrics), and a value
+/// with several lines continues on indented `: more` lines. Those are file
+/// contents. The detail is only the end of the engine's output, which can
+/// start in the middle of such a list, so tag lines are recognised by
+/// their own shape, header or not: every indented `key : value` line loses
+/// its value, and every indented `: …` continuation line its text.
+/// Everything else (paths, `Duration:`, stream lines, errors, loudnorm's
+/// JSON) is kept.
 pub fn redact_detail(detail: &str) -> String {
-    let indent = |l: &str| l.len() - l.trim_start().len();
     let mut out = String::with_capacity(detail.len());
-    let mut metadata_indent: Option<usize> = None;
     for line in detail.split_inclusive('\n') {
         let body = line.trim_end_matches(['\r', '\n']);
         let ending = &line[body.len()..];
-        if let Some(header) = metadata_indent {
-            if !body.trim().is_empty() && indent(body) > header {
-                // `key : value`; the key stays, the value goes. A wrapped
-                // continuation line (`: more text`) goes too.
-                match body.split_once(" : ").or_else(|| body.split_once(": ")) {
-                    Some((key, _)) if !key.trim().is_empty() => {
-                        out.push_str(key);
-                        out.push_str(" : [redacted]");
-                    }
-                    _ => {
-                        out.push_str(&body[..indent(body)]);
-                        out.push_str("[redacted]");
-                    }
-                }
+        let trimmed = body.trim_start();
+        let indent = &body[..body.len() - trimmed.len()];
+        if indent.is_empty() {
+            out.push_str(line);
+            continue;
+        }
+        if trimmed == ":" || trimmed.starts_with(": ") {
+            out.push_str(indent);
+            out.push_str(": [redacted]");
+            out.push_str(ending);
+            continue;
+        }
+        match trimmed.split_once(" : ") {
+            Some((key, _)) if !key.trim().is_empty() && !key.starts_with('"') => {
+                out.push_str(indent);
+                out.push_str(key);
+                out.push_str(" : [redacted]");
                 out.push_str(ending);
-                continue;
             }
-            metadata_indent = None;
+            _ => out.push_str(line),
         }
-        if body.trim() == "Metadata:" {
-            metadata_indent = Some(indent(body));
-        }
-        out.push_str(line);
     }
     out
 }
@@ -310,9 +311,32 @@ Input #0, mp3, from '/music/My Song.mp3':
         assert!(r.contains("Stream #0:0: Audio: mp3"));
         assert!(r.contains("Header missing"));
         assert_eq!(r.lines().count(), detail.lines().count());
+        // loudnorm's JSON is kept.
+        let json = "{\n\t\"input_i\" : \"-23.04\",\n}\n";
+        assert_eq!(redact_detail(json), json);
         // Nothing to redact: unchanged.
         let plain = "measure failed (exit code Some(1)):\nInvalid data\n";
         assert_eq!(redact_detail(plain), plain);
+    }
+
+    /// The P6 review case: the kept 64 KB of stderr starts in the middle of
+    /// a 42 KB lyrics tag, so no `Metadata:` header is in sight.
+    #[test]
+    fn a_tag_cut_off_from_its_header_is_redacted_too() {
+        let mut detail = String::new();
+        for i in 0..100 {
+            detail.push_str(&format!("                      : secret lyric line {i}\n"));
+        }
+        detail.push_str("    comment         : secret comment\n");
+        detail.push_str("  Duration: 00:03:00.00, start: 0.000000, bitrate: 192 kb/s\n");
+        detail.push_str("  Stream #0:0: Audio: mp3, 44100 Hz, stereo, fltp, 192 kb/s\n");
+        detail.push_str("[mp3float @ 0x1] Header missing\n");
+        let r = redact_detail(&detail);
+        assert!(!r.contains("secret"), "{r}");
+        assert_eq!(r.matches(": [redacted]").count(), 101);
+        assert!(r.contains("Duration: 00:03:00.00"));
+        assert!(r.contains("Stream #0:0: Audio: mp3"));
+        assert!(r.contains("Header missing"));
     }
 
     #[test]

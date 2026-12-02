@@ -776,9 +776,20 @@ async fn a07_the_same_file_twice_is_queued_once() {
     let again = q.add(spellings.clone(), defaults());
     assert!(again.accepted.is_empty(), "{again:?}");
     assert_eq!(again.duplicates, vec![id; spellings.len()]);
-    // A different file is not a duplicate.
+    // A different file is not a duplicate, and neither are hard links of
+    // one file in two folders (two files to the user, P6 review).
     let other_id = q.add(vec![other], defaults()).accepted;
     assert_eq!(other_id.len(), 1);
+    std::fs::create_dir(dir.path().join("snap1")).unwrap();
+    std::fs::create_dir(dir.path().join("snap2")).unwrap();
+    let (snap1, snap2) = (
+        dir.path().join("snap1").join("track.wav"),
+        dir.path().join("snap2").join("track.wav"),
+    );
+    std::fs::copy(&a, &snap1).unwrap();
+    std::fs::hard_link(&snap1, &snap2).unwrap();
+    let links = q.add(vec![snap1, snap2], defaults());
+    assert_eq!(links.accepted.len(), 2, "{links:?}");
 
     let events = until_finished(&mut rx, Duration::from_secs(60)).await;
     let highlights = events
@@ -796,10 +807,11 @@ async fn a07_the_same_file_twice_is_queued_once() {
         "the existing row lights up"
     );
     let summary = finished_summary(&events);
-    assert_eq!((summary.total, summary.done), (2, 2));
+    assert_eq!((summary.total, summary.done), (4, 4));
     eprintln!(
         "ACCEPTANCE a07: dropped {} times ({} spellings, case-insensitive volume: \
-         {case_insensitive}): queued once, highlighted {highlights} times; summary {summary:?}",
+         {case_insensitive}): queued once, highlighted {highlights} times; hard links in two \
+         folders queued as two files; summary {summary:?}",
         2 + spellings.len(),
         spellings.len()
     );
@@ -999,9 +1011,11 @@ async fn next_launch_is_clean(data_dir: &Path, input: &Path, ffmpeg_pid: u32, la
     assert!(journal.temp_files().is_empty() && journal.pids().is_empty());
     drop(lock);
     eprintln!(
-        "ACCEPTANCE a10 {label}: after the kill: {} partial file(s), ffmpeg alive={alive_before}; \
-         next launch swept killed={:?} orphans={:?} deleted={:?}; ffmpeg gone, no partial file, \
-         and the same file then ran normally to {:?}",
+        "ACCEPTANCE a10 {label}: after the kill: {} partial file(s); ffmpeg still running when \
+         looked at just after the kill: {alive_before} (a snapshot: Linux and Windows stop it \
+         with the app, possibly a moment later; on macOS only the sweep does); next launch \
+         swept killed={:?} orphans={:?} deleted={:?}; ffmpeg gone, no partial file, and the \
+         same file then ran normally to {:?}",
         left_before.len(),
         report.killed,
         report.orphans,

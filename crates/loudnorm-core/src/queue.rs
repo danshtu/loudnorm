@@ -875,14 +875,19 @@ fn has_supported_extension(path: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum DedupeKey {
     /// The file's identity on disk (device and inode on Unix, volume serial
-    /// and file index on Windows) plus its resolved name, case-folded. Two
-    /// spellings of one file on a case-insensitive volume match; two files
-    /// whose names differ only in case on a case-sensitive volume do not
-    /// (different identities); a symlink matches its target; hard links
-    /// under different names stay separate files, as before.
+    /// and file index on Windows), the identity of the folder it resolves
+    /// to, and its resolved name, case-folded: one key per *path*, however
+    /// it is spelled. Two spellings of one path on a case-insensitive volume
+    /// match (same file, same folder, same folded name); a symlink matches
+    /// its target; `..` and `.` resolve away. Two files whose names differ
+    /// only in case on a case-sensitive volume do not match (different
+    /// identities), and neither do hard links of one file under other names
+    /// or in other folders (`snap1/track.flac`, `snap2/track.flac`): they
+    /// are separate files to the user, as before P6.
     File {
         volume: u64,
         index: u64,
+        folder: (u64, u64),
         name: String,
     },
     /// No identity available: the canonical path, case-folded where the OS
@@ -895,7 +900,8 @@ fn dedupe_key(path: &Path) -> DedupeKey {
     let resolved = fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned());
-    if let Some((volume, index)) = file_identity(path) {
+    let folder = resolved.parent().and_then(file_identity);
+    if let (Some((volume, index)), Some(folder)) = (file_identity(path), folder) {
         let name = resolved
             .file_name()
             .unwrap_or_default()
@@ -904,6 +910,7 @@ fn dedupe_key(path: &Path) -> DedupeKey {
         return DedupeKey::File {
             volume,
             index,
+            folder,
             name,
         };
     }
@@ -927,11 +934,19 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
     reason = "Win32 FFI: GetFileInformationByHandle for the file index"
 )]
 fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
     };
-    let file = fs::File::open(path).ok()?;
+    // Attributes only, any sharing; backup semantics so folders open too.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle belongs to `file`, which is open for the whole
     // call; `info` is a live, correctly typed out-parameter.

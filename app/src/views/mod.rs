@@ -23,7 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_core::engine::{EngineError, EngineInfo};
 use loudnorm_core::queue::{Event, Queue};
-use loudnorm_core::settings::{LoadOutcome, Settings, SettingsStore};
+use loudnorm_core::settings::{Settings, SettingsStore};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub use already_running::AlreadyRunning;
@@ -143,31 +143,23 @@ impl LoudnormApp {
         widgets::apply_theme(window, cx);
 
         // Read on a thread since the start of launch (backend.rs); normally
-        // done long before this.
-        let loaded = match backend.settings.recv_timeout(SETTINGS_LOAD_WAIT) {
-            Ok(loaded) => loaded,
-            Err(_) => {
-                log::warn!(
-                    "settings: not read within {} s; using defaults",
-                    SETTINGS_LOAD_WAIT.as_secs()
-                );
-                LoadOutcome {
-                    settings: Settings::default(),
-                    warnings: Vec::new(),
-                }
-            }
-        };
-        let store = SettingsStore::at_default_location();
+        // done long before this. If not, the session runs on the defaults
+        // and never saves (autosave::after_load).
+        let (loaded, timeout_notice, autosave, save_results) = crate::autosave::after_load(
+            backend.settings.recv_timeout(SETTINGS_LOAD_WAIT),
+            SettingsStore::at_default_location(),
+        );
         for w in &loaded.warnings {
             log::warn!("settings: {w} ({w:?})");
         }
-        let load_warning = (!loaded.warnings.is_empty()).then(|| {
-            let texts: Vec<String> = loaded.warnings.iter().map(ToString::to_string).collect();
-            capitalize(&texts.join("; "))
+        let load_warning = timeout_notice.or_else(|| {
+            (!loaded.warnings.is_empty()).then(|| {
+                let texts: Vec<String> = loaded.warnings.iter().map(ToString::to_string).collect();
+                capitalize(&texts.join("; "))
+            })
         });
         let settings = loaded.settings;
         log::info!("settings loaded: {settings:?}");
-        let (autosave, save_results) = Autosave::start(store);
 
         let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -660,6 +652,11 @@ impl LoudnormApp {
             return;
         }
         self.settings = next;
+        if !self.autosave.saves() {
+            // A read-only session (the settings were not read in time).
+            cx.notify();
+            return;
+        }
         self.save_debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(settings_screen::SAVE_DEBOUNCE)
