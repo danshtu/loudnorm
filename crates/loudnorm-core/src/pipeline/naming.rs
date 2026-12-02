@@ -46,10 +46,19 @@ pub(crate) struct Reservation {
 
 impl Reservation {
     /// Keeps the name claimed after the job ends, until the batch is
-    /// released.
-    pub fn keep(self) {
+    /// released. `output` is the file now at the name: its key is taken
+    /// again and kept too, because the rename can change what the name
+    /// resolves to (a symlink at the output name, replaced by the output
+    /// under the overwrite policy, resolved to its target before and to
+    /// itself after; P3 re-review).
+    pub fn keep(self, output: &Path) {
+        let now = key(output);
         let mut sets = self.owner.lock();
         sets.kept.insert(self.key.clone());
+        if now != self.key {
+            sets.taken.insert(now.clone());
+            sets.kept.insert(now);
+        }
         drop(sets);
         std::mem::forget(self);
     }
@@ -168,7 +177,7 @@ pub(crate) struct Picked {
 impl Picked {
     /// The output is in place: keep its name claimed for the batch.
     pub fn keep(self) {
-        self.reservation.keep();
+        self.reservation.keep(&self.path);
     }
 }
 
@@ -484,6 +493,33 @@ mod tests {
         let c = pick(&r, &fresh, 1).unwrap();
         assert!(matches!(pick(&r, &fresh, 1), Err(NoPick::Skip(_))));
         drop(c);
+    }
+
+    /// A symlink at the output name, overwrite policy: the first job's
+    /// output replaces the link, so the name now resolves to itself, not
+    /// to the link's target. It must still be claimed, so a second job of
+    /// the batch with the same name gets "(2)" instead of overwriting it.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_output_is_claimed_under_its_name_after_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere.flac");
+        fs::write(&elsewhere, b"target").unwrap();
+        let r = Arc::new(Reservations::default());
+        let s = spec(dir.path(), Conflict::Overwrite);
+        std::os::unix::fs::symlink(&elsewhere, s.path(1)).unwrap();
+        let first = pick(&r, &s, 1).unwrap();
+        assert_eq!(first.path, s.path(1));
+        // The rename: the output replaces the link.
+        fs::remove_file(s.path(1)).unwrap();
+        fs::write(s.path(1), b"first output").unwrap();
+        first.keep();
+        let second = pick(&r, &s, 1).unwrap();
+        assert_eq!(second.path, s.path(2), "the first output is not overwritten");
+        drop(second);
+        // Released with the batch.
+        r.release_batch();
+        assert!(!r.is_taken(&s.path(1)));
     }
 
     #[cfg(any(windows, target_os = "macos"))]
