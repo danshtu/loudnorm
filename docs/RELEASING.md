@@ -31,7 +31,7 @@ The version is in five places, and the workflow fails unless they all agree:
 - `Cargo.lock`: run `cargo update -w` after changing `Cargo.toml`
 - `app/packaging/linux.toml`, `macos.toml` and `windows.toml`: `version`
 
-If `Cargo.lock` changed in any other way since the last release, also regenerate `THIRD-PARTY-LICENSES.txt` with `.github/scripts/third-party-licenses.sh` (CI and the release fail while it is out of date). Check the version, then commit through the usual PR to `dev` and merge `dev` into `master`:
+If `Cargo.lock` changed in any other way since the last release, also regenerate `THIRD-PARTY-LICENSES.txt` with `.github/scripts/third-party-licenses.sh` (CI and the release fail while it is out of date). The script also fails when the result holds an unfilled licence-template placeholder (`<year>`, `<owner>`, …) or when a crate ships a licence file that cargo-about did not use; for those, add a `[<crate>.clarify]` entry to `about.toml` pointing at the crate's real file and its SHA-256. Check the version, then commit through the usual PR to `dev` and merge `dev` into `master`:
 
 ```sh
 python3 .github/scripts/release-version.py --tag v0.2.0   # prints version=0.2.0 … or the mismatch
@@ -169,7 +169,7 @@ No other secrets are needed: the workflow's own `GITHUB_TOKEN` fetches the engin
 - **AppImage tools:** linuxdeploy, its AppImage plugin, AppRun and the AppImage runtime are pinned by version and SHA-256 in `.github/scripts/appimage-tools.sh`. cargo-packager finds them in its cache and doesn't download its unpinned defaults.
 - **cargo-packager** is pinned by version (`CARGO_PACKAGER_VERSION` in `app-build.yml`), the Rust toolchain by `rust-toolchain.toml` (D-13), and the engine by `engine/engine.lock.toml` (D-22).
 - **Reproducible engine builds:** `build-ffmpeg.sh` sets `SOURCE_DATE_EPOCH` and links the Windows binaries with `-Wl,--no-insert-timestamp`. The PE header then carries the fixed `SOURCE_DATE_EPOCH` time instead of the link time (seen in the Phase 7 branch's `engine.yml` build). These were added after `engine-ffmpeg-9.1-r2`, so they take effect from the next engine revision; the engine of this release is unchanged.
-- **cargo-about** `0.9.3` generates `THIRD-PARTY-LICENSES.txt` (`about.toml`, `.github/scripts/third-party-licenses.sh`).
+- **cargo-about** `0.9.3` finds the linked crates and their licence files (`about.toml`, with clarifications for crates it misreads); `.github/scripts/third-party-licenses.py` renders `THIRD-PARTY-LICENSES.txt`, adds the Rust standard library, lists the authors of crates that publish no licence file, and links MPL-2.0 crates to their source; `.github/scripts/third-party-licenses.sh` runs both.
 
 ## Testing the workflow itself
 
