@@ -97,6 +97,11 @@ if [[ -n "$LIST_SOURCES" ]]; then
 fi
 [[ -n "$TARGET" ]] || usage 1
 
+# Reproducible builds: a fixed clock for every tool that reads one (GCC's
+# __DATE__/__TIME__, archivers). 1980-01-01T00:00:00Z. Added after
+# engine-ffmpeg-9.1-r2; takes effect from the next engine revision.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-315532800}"
+
 # --- target setup -------------------------------------------------------------
 EXE=""
 case "$TARGET" in
@@ -138,11 +143,15 @@ case "$TARGET" in
         export CC="$HOST_TRIPLE-gcc" AR="$HOST_TRIPLE-ar" RANLIB="$HOST_TRIPLE-ranlib" STRIP="$HOST_TRIPLE-strip"
         # No _FORTIFY_SOURCE / stack protector: both pull in libssp-0.dll on mingw.
         CFLAGS_T="-O2 -U_FORTIFY_SOURCE -fno-stack-protector"
-        LDFLAGS_T="-static -static-libgcc"
+        # --no-insert-timestamp: GNU ld writes the link time into the PE
+        # header by default, the only difference between two builds of
+        # engine-ffmpeg-9.1-r2 (D-23). Added after r2; takes effect from the
+        # next engine revision.
+        LDFLAGS_T="-static -static-libgcc -Wl,--no-insert-timestamp"
         EXE=".exe"
         FF_ARGS=(--enable-cross-compile --target-os=mingw32 --arch=x86_64
                  --cross-prefix="$HOST_TRIPLE-"
-                 "--extra-ldflags=-static -static-libgcc" --extra-ldexeflags=-static)
+                 "--extra-ldflags=-static -static-libgcc -Wl,--no-insert-timestamp" --extra-ldexeflags=-static)
         ;;
     aarch64-apple-darwin|x86_64-apple-darwin)
         [[ "$(uname -s)" == Darwin ]] || die "$TARGET must be built on macOS"
@@ -326,6 +335,7 @@ done
         echo "$lib: $(lock_get "libs.$lib" version) $(lock_get "libs.$lib" sha256)"
     done
     echo "compiler: $($CC --version 2>&1 | head -1)"
+    echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"
     # Toolchain runtime packages linked into the binaries (see LICENSES/README.md).
     if command -v apk >/dev/null; then
         echo "runtime packages: $(apk list -I musl libgcc 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"

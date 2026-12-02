@@ -21,7 +21,9 @@ and to modify it and rebuild the executables.
 
 2. The build script `engine/build-ffmpeg.sh`, which holds every configure flag
    and makes the only two changes to the unpacked trees, both in the build
-   system rather than in any C source:
+   system rather than in any C source. The copy that built a given engine is
+   the one attached to that engine's release (below); the repository's copy
+   can be newer.
    - libvorbis: `sed` deletes `-force_cpusubtype_ALL` from the generated
      `configure` script. This runs on every target, but the flag is only used
      on macOS, where Apple's current linker rejects it.
@@ -37,17 +39,30 @@ versions are recorded in each release's `buildinfo-<triple>.txt`.
 
 ## Where to get it
 
-- **GitHub release.** Every engine build is published as a GitHub prerelease
-  tagged `engine-ffmpeg-<version>-r<n>` (the tag is `release_tag` in
-  `engine/engine.lock.toml`). Besides the binaries, that release carries the
-  five source tarballs above, `build-ffmpeg.sh`, `engine.lock.toml` and a
-  `SHA256SUMS` file.
+- **With every Loudnorm release.** Each Loudnorm release (a GitHub release
+  tagged `v<version>`) has the source attached next to the installers, as
+  `Loudnorm-<version>-engine-sources.tar`. It holds the five source tarballs
+  above, the `build-ffmpeg.sh` and `engine.lock.toml` that built that
+  release's engine, the engine release's `buildinfo-<triple>.txt` and
+  `SHA256SUMS` files, and this `LICENSES` folder. Before attaching it, the
+  release workflow checks the tarballs against the SHA-256 values in
+  `engine/engine.lock.toml`, every downloaded file against the engine
+  release's `SHA256SUMS`, and the binary hashes in that `SHA256SUMS` against
+  the ones the lock pins (so the sources belong to the shipped binaries).
+- **Engine releases.** Every engine build is also published as a GitHub
+  prerelease tagged `engine-ffmpeg-<version>-r<n>` (the tag is `release_tag`
+  in `engine/engine.lock.toml`). Besides the binaries, that release carries
+  the same five tarballs, `build-ffmpeg.sh`, `engine.lock.toml`, the
+  `buildinfo-<triple>.txt` files and a `SHA256SUMS` file.
 - **Upstream.** The tarballs are also available from their original URLs,
   listed in `engine/engine.lock.toml`; check them against the SHA-256 values.
+- **The repository.** The Loudnorm repository is public: `engine/` holds the
+  build script, the lock file and this folder, and its history holds the
+  copy of `build-ffmpeg.sh` that built each engine release.
 - **On request.** For at least three years after we last distribute a given
   Loudnorm version, we will provide the same corresponding source on request,
   for no more than the cost of physically providing it. Contact: the
-  maintainers of the Loudnorm project, via its issue tracker.
+  Loudnorm project, through its issue tracker.
 
 ## Rebuilding
 

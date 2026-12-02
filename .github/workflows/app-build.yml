@@ -7,6 +7,11 @@ name: App build
 # (Linux), and the §7 acceptance tests run against each OS's packaged
 # engine. Manual only: macOS minutes bill at 10x (at most 3 runs).
 #
+# P7: this is also the build and smoke test of every release. release.yml
+# calls it (workflow_call) with both macOS architectures, then attaches the
+# packages it uploads. Signing steps run only when their secrets exist
+# (docs/RELEASING.md); without them the packages are unsigned (D-10).
+#
 # GitHub only dispatches workflows that are on the default branch or have
 # run before, so a run from a branch is started by pushing a tag:
 #   git tag app-build-N && git push origin app-build-N
@@ -15,9 +20,39 @@ on:
   workflow_dispatch:
   push:
     tags: ["app-build-*"]
+  workflow_call:
+    inputs:
+      macos-targets:
+        description: JSON list of macOS target triples to build, one .dmg each
+        type: string
+        default: '["aarch64-apple-darwin"]'
+      require-signature:
+        description: Fail instead of packaging unsigned when macOS signing fails (release builds)
+        type: boolean
+        default: false
+    # Signing (docs/RELEASING.md). All optional: missing means unsigned.
+    secrets:
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      APPLE_SIGNING_IDENTITY: { required: false }
+      APPLE_ID: { required: false }
+      APPLE_PASSWORD: { required: false }
+      APPLE_TEAM_ID: { required: false }
+      AZURE_TENANT_ID: { required: false }
+      AZURE_CLIENT_ID: { required: false }
+      AZURE_CLIENT_SECRET: { required: false }
+      AZURE_SIGNING_ENDPOINT: { required: false }
+      AZURE_SIGNING_ACCOUNT: { required: false }
+      AZURE_CERTIFICATE_PROFILE: { required: false }
+      WINDOWS_CERTIFICATE: { required: false }
+      WINDOWS_CERTIFICATE_PASSWORD: { required: false }
+
+permissions:
+  contents: read
 
 concurrency:
-  group: app-build-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this.
+  group: app-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -39,13 +74,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: tc
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
         with:
           toolchain: ${{ steps.tc.outputs.channel }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app-build-linux
       - name: System packages (build + headless run)
@@ -55,8 +90,10 @@ jobs:
             pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev \
             xvfb mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri weston \
             imagemagick fonts-noto-cjk x11-utils
-      - name: Engine
-        run: cargo xtask fetch-engine
+      - name: Engine (fetched and verified against engine.lock.toml)
+        run: |
+          cargo xtask fetch-engine
+          cargo xtask verify-engine
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
@@ -68,15 +105,11 @@ jobs:
         env:
           NO_STRIP: "1"
         run: |
-          # cargo-packager downloads AppRun with mode 0764 unless it is
-          # already in its cache, and the unpinned ("continuous")
-          # linuxdeploy AppImage plugin it fetches now refuses an AppRun
-          # that others cannot execute. Seed the cache with mode 0755.
-          tools="$HOME/.cache/.cargo-packager/AppImage"
-          mkdir -p "$tools"
-          curl -fsSL -o "$tools/AppRun-x86_64" \
-            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
-          chmod 755 "$tools/AppRun-x86_64"
+          # cargo-packager fetches its AppImage tools unpinned unless they
+          # are already in its cache: fill the cache with pinned versions,
+          # checked by SHA-256 (the script lists them).
+          ldai=$(.github/scripts/appimage-tools.sh "$HOME/.cache/.cargo-packager/AppImage")
+          export "$ldai"
           cargo packager -c app/packaging/linux.toml
       - name: Inspect packages
         run: |
@@ -93,12 +126,14 @@ jobs:
           # Grep a file, not a pipe: with pipefail, `grep -q` closing the
           # pipe early fails the step.
           dpkg-deb -c "$deb" > "$OUT/deb-contents.txt"
-          for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt; do
+          for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt THIRD-PARTY-LICENSES.txt; do
             grep -q "usr/lib/loudnorm/$f" "$OUT/deb-contents.txt" || { echo "missing /usr/lib/loudnorm/$f"; exit 1; }
           done
           chmod +x "$appimage"
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
           ls -la "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/" | tee -a "$OUT/linux-packages.txt"
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/loudnorm/LICENSES/LGPL-2.1.txt"
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/loudnorm/THIRD-PARTY-LICENSES.txt"
           # The packaged engine must be the pinned build, byte for byte (the
           # packager must not rewrite it; linuxdeploy did, under usr/lib).
           mkdir "$RUNNER_TEMP/deb" && dpkg-deb -x "$deb" "$RUNNER_TEMP/deb"
@@ -108,6 +143,11 @@ jobs:
             test "$(sha256sum < "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/$b")" = "$pinned"
           done
           echo "packaged engine = pinned engine (deb, AppImage)" | tee -a "$OUT/linux-packages.txt"
+          # The engine as packaged (release asset engine-sha256.txt, D-45).
+          for b in ffmpeg ffprobe; do
+            echo "linux-deb /usr/lib/loudnorm/$b $(sha256sum < "$RUNNER_TEMP/deb/usr/lib/loudnorm/$b" | cut -c1-64) pinned"
+            echo "linux-appimage usr/libexec/loudnorm/$b $(sha256sum < "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/$b" | cut -c1-64) pinned"
+          done > "$OUT/engine-sha256-linux.txt"
       - name: Install the .deb
         run: sudo apt-get install -y "./$(ls target/packages/*.deb)"
       - name: X11 launch on Xvfb, software rendering (no GPU)
@@ -129,7 +169,8 @@ jobs:
           grep -q 'engine launch check: format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok' "$OUT/linux-x11.log"
           # The local log file (decision 10).
           cp "$HOME/.local/share/loudnorm/logs/loudnorm.log" "$OUT/linux-loudnorm.log"
-          grep -q 'Loudnorm 0.1.0 on ' "$OUT/linux-loudnorm.log"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "loudnorm-app") | .version')
+          grep -qF "Loudnorm $version on " "$OUT/linux-loudnorm.log"
           grep -q 'queue: [1-4] workers' "$OUT/linux-x11.log"
           if grep -q '^STARTUP_FAILED' "$OUT/linux-x11.log"; then exit 1; fi
 
@@ -228,7 +269,7 @@ jobs:
           LOUDNORM_FFMPEG: /usr/lib/loudnorm/ffmpeg
           LOUDNORM_FFPROBE: /usr/lib/loudnorm/ffprobe
         run: $ACCEPTANCE 2>&1 | tee "$OUT/linux-acceptance-packaged.log"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: app-linux
@@ -241,43 +282,105 @@ jobs:
   macos:
     # A tag ending in "-linux" runs the Linux job only (macOS bills at 10x).
     if: ${{ !endsWith(github.ref_name, '-linux') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One .dmg per architecture: each carries its own architecture's
+        # pinned engine, checked byte for byte before signing. x86_64 is
+        # cross-compiled on the arm64 runner and launched and tested under
+        # Rosetta, as engine.yml verifies the x86_64 engine.
+        target: ${{ fromJSON(inputs.macos-targets || '["aarch64-apple-darwin"]') }}
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+      # Developer ID signing and notarization (docs/RELEASING.md) only when
+      # the certificate secret exists; otherwise ad-hoc signing (D-10). The
+      # secrets themselves reach only the packaging step, never a build.
+      SIGN_MACOS: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: tc
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
         with:
           toolchain: ${{ steps.tc.outputs.channel }}
-      - uses: Swatinem/rust-cache@v2
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: app-build-macos
+          shared-key: app-build-macos-${{ matrix.target }}
+      - name: Rosetta (x86_64 only)
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
       - name: Engine
-        run: cargo xtask fetch-engine --target aarch64-apple-darwin
+        run: cargo xtask fetch-engine --target "$TARGET"
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
-        run: $BUILD
+        run: $BUILD --target "$TARGET"
       - name: Install cargo-packager
         run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
       - name: The engine is the pinned build before signing (signing changes its hash)
-        run: cargo xtask verify-engine --target aarch64-apple-darwin
-      - name: Package (.dmg), ad-hoc signed (D-10) if cargo-packager allows it
+        run: cargo xtask verify-engine --target "$TARGET"
+      - name: Packaging config for this target
         run: |
           mkdir -p app/packaging/bin "$OUT"
           for b in ffmpeg ffprobe; do
-            cp "engine/bin/aarch64-apple-darwin/$b" "app/packaging/bin/$b-aarch64-apple-darwin"
+            cp "engine/bin/$TARGET/$b" "app/packaging/bin/$b-$TARGET"
+            # x86_64 binaries have no linker signature (arm64 ones do), and
+            # codesign refuses to sign the app's main binary while a sibling
+            # executable is unsigned: give the copy an ad-hoc signature
+            # first. cargo-packager re-signs it; engine/bin/ stays as
+            # verified above.
+            codesign -v "app/packaging/bin/$b-$TARGET" 2>/dev/null \
+              || codesign --force -s - "app/packaging/bin/$b-$TARGET"
           done
-          if cargo packager -c app/packaging/macos.toml; then
+          # Built with --target, so the binary is in target/<triple>/release.
+          sed "s|^binaries-dir = .*|binaries-dir = \"../../target/$TARGET/release\"|" \
+            app/packaging/macos.toml > "app/packaging/macos-$TARGET.toml"
+          grep -q "^binaries-dir = \"../../target/$TARGET/release\"" "app/packaging/macos-$TARGET.toml"
+      - name: Package (.dmg), ad-hoc signed (D-10) if cargo-packager allows it
+        if: env.SIGN_MACOS != 'true'
+        env:
+          REQUIRE_SIGNATURE: ${{ inputs.require-signature || false }}
+        run: |
+          cfg="app/packaging/macos-$TARGET.toml"
+          if cargo packager -c "$cfg" --target "$TARGET"; then
             echo "packaging=adhoc-signed" | tee "$OUT/macos-signing.txt"
           else
             echo "packaging=adhoc FAILED, retrying unsigned" | tee "$OUT/macos-signing.txt"
+            # A release never ships an unsigned app (release.yml sets this).
+            if [ "$REQUIRE_SIGNATURE" = true ]; then
+              echo "::error::ad-hoc signing failed; a release build must be signed"
+              exit 1
+            fi
             rm -rf target/packages
-            sed '/^signing-identity/d' app/packaging/macos.toml > app/packaging/macos-unsigned.toml
-            cargo packager -c app/packaging/macos-unsigned.toml
+            sed -i '' '/^signing-identity/d' "$cfg"
+            cargo packager -c "$cfg" --target "$TARGET"
             echo "packaging=unsigned (linker-signed binaries only)" | tee -a "$OUT/macos-signing.txt"
           fi
+      - name: Package (.dmg), Developer ID signed, app notarized and stapled
+        if: env.SIGN_MACOS == 'true'
+        env:
+          # cargo-packager imports the certificate into a temporary keychain,
+          # signs the engine, the app and the .dmg, then notarizes the app.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cfg="app/packaging/macos-$TARGET.toml"
+          for v in APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            test -n "${!v}" || { echo "::error::secret $v is missing (docs/RELEASING.md)"; exit 1; }
+          done
+          perl -pi -e 's/^signing-identity = .*/signing-identity = "$ENV{APPLE_SIGNING_IDENTITY}"/' "$cfg"
+          cargo packager -c "$cfg" --target "$TARGET"
+          echo "packaging=developer-id-signed, app notarized and stapled" | tee "$OUT/macos-signing.txt"
       - name: Inspect the .dmg
         run: |
           dmg=$(ls target/packages/*.dmg)
@@ -285,19 +388,37 @@ jobs:
           app="/Volumes/loudnorm/Loudnorm.app"
           {
             echo "## sizes (bytes)"
-            stat -f '%z %N' target/release/loudnorm "$dmg"
+            stat -f '%z %N' "target/$TARGET/release/loudnorm" "$dmg"
             echo "## bundle"; ls -la "$app/Contents/MacOS"
             echo "## resources"; ls -la "$app/Contents/Resources" "$app/Contents/Resources/LICENSES"
             echo "## codesign app"; codesign -dv --verbose=2 "$app" 2>&1 || true
             echo "## codesign ffmpeg"; codesign -dv --verbose=2 "$app/Contents/MacOS/ffmpeg" 2>&1 || true
             echo "## verify"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1 || true
+            echo "## gatekeeper"; spctl --assess --type execute --verbose=2 "$app" 2>&1 || true
+            echo "## architectures"
+            for f in loudnorm ffmpeg ffprobe; do echo "$f: $(lipo -archs "$app/Contents/MacOS/$f")"; done
             echo "## otool"; otool -L "$app/Contents/MacOS/loudnorm"
           } | tee "$OUT/macos-packages.txt"
           test -x "$app/Contents/MacOS/ffmpeg"
           test -x "$app/Contents/MacOS/ffprobe"
+          test -f "$app/Contents/Resources/LICENSES/LGPL-2.1.txt"
+          test -f "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+          want=$([ "$TARGET" = aarch64-apple-darwin ] && echo arm64 || echo x86_64)
+          for f in loudnorm ffmpeg ffprobe; do
+            test "$(lipo -archs "$app/Contents/MacOS/$f")" = "$want"
+          done
+          # The engine as packaged (release asset engine-sha256.txt, D-45):
+          # signing rewrites it, so record its hash after signing.
+          for b in ffmpeg ffprobe; do
+            h=$(shasum -a 256 < "$app/Contents/MacOS/$b" | cut -c1-64)
+            pinned=$(shasum -a 256 < "engine/bin/$TARGET/$b" | cut -c1-64)
+            if [ "$h" = "$pinned" ]; then status=pinned; else status="signed; pinned build before signing: $pinned"; fi
+            echo "macos-$want Loudnorm.app/Contents/MacOS/$b $h $status"
+          done > "$OUT/engine-sha256-macos-$want.txt"
+          cat "$OUT/engine-sha256-macos-$want.txt"
           cp -R "$app" "$RUNNER_TEMP/"
           hdiutil detach /Volumes/loudnorm
-      - name: Launch from the bundle (runner as-is)
+      - name: Launch from the bundle (runner as-is; x86_64 under Rosetta)
         run: |
           bin="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/loudnorm"
           "$bin" --exit-after 30 > "$OUT/macos.log" 2>&1 &
@@ -318,10 +439,10 @@ jobs:
           export LOUDNORM_FFMPEG="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffmpeg"
           export LOUDNORM_FFPROBE="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffprobe"
           $ACCEPTANCE 2>&1 | tee "$OUT/macos-acceptance-packaged.log"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: app-macos
+          name: app-macos-${{ matrix.target }}
           retention-days: 14
           path: |
             target/packages/*.dmg
@@ -331,32 +452,91 @@ jobs:
     if: ${{ !endsWith(github.ref_name, '-linux') }}
     runs-on: windows-latest
     timeout-minutes: 75
+    env:
+      # Authenticode signing (docs/RELEASING.md) only when its secrets exist:
+      # Azure Trusted Signing first, else an OV certificate (.pfx), else
+      # unsigned (D-10). The secrets reach only the signing steps.
+      SIGN_WINDOWS: ${{ secrets.AZURE_CLIENT_ID != '' && 'azure' || secrets.WINDOWS_CERTIFICATE != '' && 'certificate' || 'none' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: tc
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
         with:
           toolchain: ${{ steps.tc.outputs.channel }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app-build-windows
-      - name: Engine
-        run: cargo xtask fetch-engine --target x86_64-pc-windows-msvc
+      - name: Engine (fetched and verified against engine.lock.toml)
+        run: |
+          cargo xtask fetch-engine --target x86_64-pc-windows-msvc
+          cargo xtask verify-engine --target x86_64-pc-windows-msvc
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
         run: $BUILD
       - name: Install cargo-packager
         run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      # The engine (ffmpeg.exe, ffprobe.exe) is never Authenticode-signed:
+      # a signature changes the file, and the Windows launch check compares
+      # it with the pinned SHA-256 (D-45). See docs/RELEASING.md.
+      - name: Sign loudnorm.exe (Azure Trusted Signing)
+        if: env.SIGN_WINDOWS == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+          files: ${{ github.workspace }}\target\release\loudnorm.exe
+      - name: Signing config (OV certificate)
+        if: env.SIGN_WINDOWS == 'certificate'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          # Import the .pfx into the user's store; cargo-packager then signs
+          # loudnorm.exe, the uninstaller and the installer with signtool.
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pass = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pass
+          Remove-Item $pfx
+          Copy-Item app/packaging/windows.toml app/packaging/windows-signed.toml
+          Add-Content app/packaging/windows-signed.toml @"
+
+          [windows]
+          certificate-thumbprint = "$($cert.Thumbprint)"
+          digest-algorithm = "sha256"
+          timestamp-url = "http://timestamp.digicert.com"
+          tsp = true
+          "@
       - name: Package (NSIS .exe)
         run: |
           mkdir -p app/packaging/bin "$OUT"
           for b in ffmpeg ffprobe; do
             cp "engine/bin/x86_64-pc-windows-msvc/$b.exe" "app/packaging/bin/$b-x86_64-pc-windows-msvc.exe"
           done
-          cargo packager -c app/packaging/windows.toml
+          cfg=app/packaging/windows.toml
+          if [ "$SIGN_WINDOWS" = certificate ]; then cfg=app/packaging/windows-signed.toml; fi
+          cargo packager -c "$cfg"
           ls -la target/packages
+          echo "signing=$SIGN_WINDOWS" | tee "$OUT/windows-signing.txt"
+      - name: Sign the installer (Azure Trusted Signing)
+        if: env.SIGN_WINDOWS == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+          files-folder: ${{ github.workspace }}\target\packages
+          files-folder-filter: exe
       - name: Install silently and inspect
         shell: pwsh
         run: |
@@ -368,7 +548,7 @@ jobs:
           Get-Item target/release/loudnorm.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           "## install dir $dir" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           Get-ChildItem -Recurse $dir | ForEach-Object { "$($_.Length) $($_.FullName)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
-          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES\LGPL-2.1.txt') {
+          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES\LGPL-2.1.txt', 'THIRD-PARTY-LICENSES.txt') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "$f missing from install dir" }
           }
           # The installed engine must be the pinned build, byte for byte.
@@ -377,6 +557,14 @@ jobs:
             if ((Get-FileHash (Join-Path $dir $b)).Hash -ne $pinned) { throw "$b differs from the pinned engine" }
           }
           "installed engine = pinned engine" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          # The engine as installed (release asset engine-sha256.txt, D-45).
+          $lines = foreach ($b in 'ffmpeg.exe', 'ffprobe.exe') {
+            "windows-x64 %LOCALAPPDATA%\Loudnorm\$b $((Get-FileHash (Join-Path $dir $b)).Hash.ToLower()) pinned"
+          }
+          [IO.File]::WriteAllText("$out/engine-sha256-windows.txt", ($lines -join "`n") + "`n")
+          "## signatures" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
+          Get-AuthenticodeSignature $installer, (Join-Path $dir 'loudnorm.exe'), (Join-Path $dir 'ffmpeg.exe') |
+            ForEach-Object { "$($_.Status) $($_.Path)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           "## display adapters" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) | $($_.DriverVersion)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
       - name: Launch the installed app (WARP / basic display adapter)
@@ -408,7 +596,7 @@ jobs:
           export LOUDNORM_FFMPEG="$LOCALAPPDATA\Loudnorm\ffmpeg.exe"
           export LOUDNORM_FFPROBE="$LOCALAPPDATA\Loudnorm\ffprobe.exe"
           $ACCEPTANCE 2>&1 | tee "$OUT/windows-acceptance-packaged.log"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: app-windows

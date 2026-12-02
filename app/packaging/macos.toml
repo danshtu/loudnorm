@@ -19,7 +19,11 @@ icons = ["icons/512x512.png"]
 # so the bundle's signature covers it (handoff decision 11).
 external-binaries = ["bin/ffmpeg", "bin/ffprobe"]
 # Contents/Resources/LICENSES: the engine's licence notices (D-26).
-resources = [{ src = "../../engine/LICENSES", target = "LICENSES" }]
+resources = [
+    { src = "../../engine/LICENSES", target = "LICENSES" },
+    # The Rust crates' licence notices (generated, see about.toml), next to it.
+    { src = "../../THIRD-PARTY-LICENSES.txt", target = "THIRD-PARTY-LICENSES.txt" },
+]
 
 [macos]
 # The spike's minimum; the engine itself needs macOS 11 (D-23).
