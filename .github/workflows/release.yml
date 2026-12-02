@@ -13,6 +13,10 @@ name: Release
 # - workflow_dispatch, dry_run=true (default): the same build and the same
 #   release assets, uploaded as the `release-assets` artifact; no release.
 #   dry_run=false is only accepted on a v* tag ref (to recreate a draft).
+#
+# A draft is only made for a tag whose commit is on origin/master. The one
+# exception is for testing this workflow: a dispatch on an -rc.N tag with
+# dry_run=false and unmerged_rc=true (a plain vX.Y.Z tag can never use it).
 on:
   push:
     tags: ["v*"]
@@ -22,6 +26,10 @@ on:
         description: Build and upload the release assets as an artifact only (no release)
         type: boolean
         default: true
+      unmerged_rc:
+        description: Testing only - allow an -rc.N tag whose commit is not on master (never a vX.Y.Z tag)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,17 +45,21 @@ defaults:
 jobs:
   version:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.check.outputs.version }}
       prerelease: ${{ steps.check.outputs.prerelease }}
       publish: ${{ steps.mode.outputs.publish }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # Full history: the tagged commit must be on origin/master.
+          fetch-depth: 0
       - id: mode
         env:
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          UNMERGED_RC: ${{ inputs.unmerged_rc }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -60,11 +72,42 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+      - name: The tagged commit is on master
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          UNMERGED_RC: ${{ inputs.unmerged_rc }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "$REF_NAME ($GITHUB_SHA) is on origin/master"
+            exit 0
+          fi
+          # Testing this workflow only (docs/RELEASING.md): an explicit
+          # dispatch input, and only for a release-candidate tag.
+          if [ "$EVENT" = workflow_dispatch ] && [ "$UNMERGED_RC" = true ] \
+            && [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            echo "::warning::$REF_NAME ($GITHUB_SHA) is not on origin/master; allowed by unmerged_rc for an -rc tag"
+            exit 0
+          fi
+          echo "::error::$REF_NAME ($GITHUB_SHA) is not on origin/master; tag a commit that is (docs/RELEASING.md)"
+          exit 1
       - name: The tag equals the app crate's version
         id: check
         env:
           TAG: ${{ steps.mode.outputs.publish == 'true' && github.ref_name || '' }}
         run: python3 .github/scripts/release-version.py --tag "$TAG" --github-output "$GITHUB_OUTPUT"
+      # THIRD-PARTY-LICENSES.txt ships in every package: it must match Cargo.lock.
+      - id: tc
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+      - name: THIRD-PARTY-LICENSES.txt is up to date
+        run: .github/scripts/third-party-licenses.sh --check
 
   # Fetch + verify the engine, build, package, install, launch check and
   # the packaged-engine acceptance subset, on every OS and macOS architecture.
@@ -73,6 +116,8 @@ jobs:
     uses: ./.github/workflows/app-build.yml
     with:
       macos-targets: '["aarch64-apple-darwin", "x86_64-apple-darwin"]'
+      # Never attach an unsigned macOS app (an ad-hoc signing failure fails).
+      require-signature: true
     # The signing secrets only (docs/RELEASING.md); the signing steps stay
     # off while they are missing.
     secrets:
@@ -121,6 +166,8 @@ jobs:
           one "built/app-macos-x86_64-apple-darwin/packages/*.dmg" "Loudnorm-$VERSION-macos-x86_64.dmg"
           one "built/app-windows/packages/*-setup.exe" "Loudnorm-$VERSION-windows-x64-setup.exe"
           chmod 755 "$DIST/Loudnorm-$VERSION-linux-x86_64.AppImage"
+          # The Rust crates' licence notices, as shipped inside every package.
+          cp THIRD-PARTY-LICENSES.txt "$DIST/"
       - name: Engine source bundle (D-26)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,8 +210,9 @@ jobs:
         run: |
           (cd "$DIST" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c --quiet SHA256SUMS && cat SHA256SUMS)
           ls -l "$DIST"
-          # 5 packages, the source bundle, engine-sha256.txt and SHA256SUMS.
-          test "$(ls "$DIST" | wc -l)" = 8
+          # 5 packages, the source bundle, THIRD-PARTY-LICENSES.txt,
+          # engine-sha256.txt and SHA256SUMS.
+          test "$(ls "$DIST" | wc -l)" = 9
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -180,6 +228,9 @@ jobs:
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The owner can require a reviewer on this environment (repository
+    # settings, docs/RELEASING.md); the job then waits for approval.
+    environment: release
     permissions:
       contents: write
     env:
@@ -196,8 +247,15 @@ jobs:
       - name: Create the draft release
         run: |
           (cd dist && sha256sum -c --quiet SHA256SUMS)
-          if gh release view "$TAG" > /dev/null 2>&1; then
+          # Only "release not found" lets this go on: any other answer
+          # (the release exists, or gh failed) stops it, so there is never
+          # a second draft.
+          rc=0; out=$(gh release view "$TAG" --json tagName 2>&1) || rc=$?
+          if [ "$rc" = 0 ]; then
             echo "::error::a release for $TAG already exists; delete the draft first (docs/RELEASING.md)"
+            exit 1
+          elif [ "$out" != "release not found" ]; then
+            echo "::error::could not check for an existing release of $TAG (gh exit $rc): $out"
             exit 1
           fi
           flags=(--draft --verify-tag --title "Loudnorm $TAG" --notes-file release-notes.md)

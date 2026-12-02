@@ -26,6 +26,10 @@ on:
         description: JSON list of macOS target triples to build, one .dmg each
         type: string
         default: '["aarch64-apple-darwin"]'
+      require-signature:
+        description: Fail instead of packaging unsigned when macOS signing fails (release builds)
+        type: boolean
+        default: false
     # Signing (docs/RELEASING.md). All optional: missing means unsigned.
     secrets:
       APPLE_CERTIFICATE: { required: false }
@@ -122,12 +126,14 @@ jobs:
           # Grep a file, not a pipe: with pipefail, `grep -q` closing the
           # pipe early fails the step.
           dpkg-deb -c "$deb" > "$OUT/deb-contents.txt"
-          for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt; do
+          for f in ffmpeg ffprobe LICENSES/LGPL-2.1.txt THIRD-PARTY-LICENSES.txt; do
             grep -q "usr/lib/loudnorm/$f" "$OUT/deb-contents.txt" || { echo "missing /usr/lib/loudnorm/$f"; exit 1; }
           done
           chmod +x "$appimage"
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
           ls -la "$RUNNER_TEMP/squashfs-root/usr/libexec/loudnorm/" | tee -a "$OUT/linux-packages.txt"
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/loudnorm/LICENSES/LGPL-2.1.txt"
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/loudnorm/THIRD-PARTY-LICENSES.txt"
           # The packaged engine must be the pinned build, byte for byte (the
           # packager must not rewrite it; linuxdeploy did, under usr/lib).
           mkdir "$RUNNER_TEMP/deb" && dpkg-deb -x "$deb" "$RUNNER_TEMP/deb"
@@ -263,7 +269,7 @@ jobs:
           LOUDNORM_FFMPEG: /usr/lib/loudnorm/ffmpeg
           LOUDNORM_FFPROBE: /usr/lib/loudnorm/ffprobe
         run: $ACCEPTANCE 2>&1 | tee "$OUT/linux-acceptance-packaged.log"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: app-linux
@@ -338,12 +344,19 @@ jobs:
           grep -q "^binaries-dir = \"../../target/$TARGET/release\"" "app/packaging/macos-$TARGET.toml"
       - name: Package (.dmg), ad-hoc signed (D-10) if cargo-packager allows it
         if: env.SIGN_MACOS != 'true'
+        env:
+          REQUIRE_SIGNATURE: ${{ inputs.require-signature || false }}
         run: |
           cfg="app/packaging/macos-$TARGET.toml"
           if cargo packager -c "$cfg" --target "$TARGET"; then
             echo "packaging=adhoc-signed" | tee "$OUT/macos-signing.txt"
           else
             echo "packaging=adhoc FAILED, retrying unsigned" | tee "$OUT/macos-signing.txt"
+            # A release never ships an unsigned app (release.yml sets this).
+            if [ "$REQUIRE_SIGNATURE" = true ]; then
+              echo "::error::ad-hoc signing failed; a release build must be signed"
+              exit 1
+            fi
             rm -rf target/packages
             sed -i '' '/^signing-identity/d' "$cfg"
             cargo packager -c "$cfg" --target "$TARGET"
@@ -388,6 +401,8 @@ jobs:
           } | tee "$OUT/macos-packages.txt"
           test -x "$app/Contents/MacOS/ffmpeg"
           test -x "$app/Contents/MacOS/ffprobe"
+          test -f "$app/Contents/Resources/LICENSES/LGPL-2.1.txt"
+          test -f "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
           want=$([ "$TARGET" = aarch64-apple-darwin ] && echo arm64 || echo x86_64)
           for f in loudnorm ffmpeg ffprobe; do
             test "$(lipo -archs "$app/Contents/MacOS/$f")" = "$want"
@@ -424,7 +439,7 @@ jobs:
           export LOUDNORM_FFMPEG="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffmpeg"
           export LOUDNORM_FFPROBE="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffprobe"
           $ACCEPTANCE 2>&1 | tee "$OUT/macos-acceptance-packaged.log"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: app-macos-${{ matrix.target }}
@@ -533,7 +548,7 @@ jobs:
           Get-Item target/release/loudnorm.exe, $installer | ForEach-Object { "$($_.Length) $($_.Name)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           "## install dir $dir" | Tee-Object -Append -FilePath "$out/windows-packages.txt"
           Get-ChildItem -Recurse $dir | ForEach-Object { "$($_.Length) $($_.FullName)" } | Tee-Object -Append -FilePath "$out/windows-packages.txt"
-          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES\LGPL-2.1.txt') {
+          foreach ($f in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSES\LGPL-2.1.txt', 'THIRD-PARTY-LICENSES.txt') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "$f missing from install dir" }
           }
           # The installed engine must be the pinned build, byte for byte.
@@ -581,7 +596,7 @@ jobs:
           export LOUDNORM_FFMPEG="$LOCALAPPDATA\Loudnorm\ffmpeg.exe"
           export LOUDNORM_FFPROBE="$LOCALAPPDATA\Loudnorm\ffprobe.exe"
           $ACCEPTANCE 2>&1 | tee "$OUT/windows-acceptance-packaged.log"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: app-windows
