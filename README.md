@@ -15,6 +15,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 | [`docs/00-agent-handoff.md`](docs/00-agent-handoff.md) | The spec: product, requirements, architecture decisions, phases, acceptance checks. Authoritative. |
 | [`docs/01-rust-build-plan.md`](docs/01-rust-build-plan.md) | Phase 0 result: stack choice, repo layout, core interfaces, per-phase Rust work and gates, open questions. |
 | [`docs/decision-log.md`](docs/decision-log.md) | Every decision not dictated by the spec, with its reason and phase. |
+| [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | The handoff §7 acceptance checks, per OS, with their evidence. |
 | `docs/briefs/` | The brief given to each worker agent, one per phase. |
 
 ## Status

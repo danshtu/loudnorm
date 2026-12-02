@@ -182,6 +182,13 @@ impl Lossy {
     fn kbps(self, probe: &Probe) -> u32 {
         let steps = self.steps(probe.sample_rate, probe.channels);
         let top = *steps.last().expect("every codec has steps");
+        let wanted = self.wanted_kbps(probe);
+        steps.into_iter().find(|&s| s >= wanted).unwrap_or(top)
+    }
+
+    /// The source bitrate plus headroom (or the default), at least the
+    /// floor, before rounding up to a step, kbit/s.
+    fn wanted_kbps(self, probe: &Probe) -> u32 {
         let wanted = match probe.bit_rate {
             // Above 10 Mbit/s is no real lossy stream: libvorbis in quality
             // mode, for one, reports 4294967294.
@@ -191,8 +198,7 @@ impl Lossy {
             }
             _ => self.default_kbps(),
         };
-        let wanted = wanted.max(self.floor_kbps(probe.channels));
-        steps.into_iter().find(|&s| s >= wanted).unwrap_or(top)
+        wanted.max(self.floor_kbps(probe.channels))
     }
 }
 
@@ -219,6 +225,21 @@ fn vorbis_max_kbps(sample_rate: u32, channels: u32) -> u32 {
 /// libvorbis has no bitrate mode above 50 kHz ("encoder setup failed" for
 /// every bitrate); quality mode is used there.
 const VORBIS_MAX_BITRATE_MODE_RATE: u32 = 50_000;
+
+/// Above this many kbit/s a Vorbis source is encoded with `-q:a 10`.
+///
+/// FFmpeg runs libvorbis's bitrate mode "by estimate": `-b:a N` picks the
+/// quality whose *nominal* rate is N, and the real rate depends on the
+/// material. A quality-10 source (nominal 500k at 44.1/48 kHz stereo, really
+/// 360–394k for noise) re-encoded at `-b:a 400k` (quality ≈ 9.5) came out at
+/// 297–315k, well under the source. Quality 9's nominal rate is 64 % of the
+/// bitrate-mode maximum (320 of 500); a source above it is quality 9.x or 10,
+/// so it gets the encoder's best, quality 10, which equals `-b:a` at the
+/// maximum (measured: 393 702 vs 393 762 bit/s) and is never lower quality
+/// than the source (§4.2).
+fn vorbis_quality_mode_above_kbps(sample_rate: u32, channels: u32) -> u32 {
+    vorbis_max_kbps(sample_rate, channels) * 16 / 25
+}
 
 /// `steps` up to `max`, keeping at least the smallest step.
 fn keep_up_to(steps: &[u32], max: u64) -> Vec<u32> {
@@ -348,8 +369,10 @@ fn same_as_input(probe: &Probe, input_ext: &str) -> EncodePlan {
     };
 
     if let Some(lossy) = Lossy::from_codec(codec) {
-        let quality_mode =
-            lossy == Lossy::Vorbis && probe.sample_rate > VORBIS_MAX_BITRATE_MODE_RATE;
+        let quality_mode = lossy == Lossy::Vorbis
+            && (probe.sample_rate > VORBIS_MAX_BITRATE_MODE_RATE
+                || lossy.wanted_kbps(probe)
+                    > vorbis_quality_mode_above_kbps(probe.sample_rate, probe.channels));
         let kbps = lossy.kbps(probe);
         let mut codec_args = if quality_mode {
             // The highest quality: no lower than any source.
@@ -629,6 +652,20 @@ mod tests {
         assert_eq!(args(&p.codec_args)[3], "256k");
         assert_eq!(args(&p.container_args), ["-f", "adts"]);
 
+        // A quality-10 source (P6): the encoder's best, not -b:a 400k.
+        let q10 = same(&probe("vorbis", "ogg", None, Some(374_000)), "ogg");
+        assert_eq!(args(&q10.codec_args), ["-c:a", "libvorbis", "-q:a", "10"]);
+        // Up to quality 9's nominal rate (320k at 44.1 kHz stereo), bitrate
+        // mode as before.
+        let q9 = same(&probe("vorbis", "ogg", None, Some(313_000)), "ogg");
+        assert_eq!(args(&q9.codec_args), ["-c:a", "libvorbis", "-b:a", "320k"]);
+        let mut mono = probe("vorbis", "ogg", None, Some(150_000));
+        mono.channels = 1;
+        assert_eq!(
+            args(&same(&mono, "ogg").codec_args)[3],
+            "10",
+            "mono: over 143k"
+        );
         let p = same(&probe("vorbis", "ogg", None, Some(200_000)), "oga");
         assert_eq!(args(&p.codec_args), ["-c:a", "libvorbis", "-b:a", "224k"]);
         assert_eq!(args(&p.container_args), ["-f", "ogg"]);

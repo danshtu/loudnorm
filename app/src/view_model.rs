@@ -30,7 +30,14 @@ pub const OVERWRITE_TITLE: &str = "Replace your original files?";
 pub const OVERWRITE_WARNING: &str = "Each original will be replaced by a re-encoded copy. \
      Embedded cover art, WAV bext, cue and smpl chunks, MP3 ratings (POPM) and similar \
      non-audio data may be lost, and ID3 2.3 tags become ID3 2.4. Lossy originals (MP3, AAC, \
-     Ogg, Opus, WMA) go through one more generation of encoding. This can't be undone.";
+     Ogg, Opus, WMA) go through one more generation of encoding. A file that is damaged \
+     or shorter than its header says is never replaced. Unreadable data after the end of \
+     the audio is tolerated only in MP3 (with a Xing/Info header), FLAC, WAV, AIFF and \
+     M4A files, whose copies stop at the length in their header: damage in the last half \
+     second of their audio may go unnoticed, and if the header understates the length by \
+     less than half a second, that much audio at the very end is cut. Damage the engine \
+     cannot detect at all is carried into the copy, such as a WMA with corrupted bytes \
+     mid-file or an MP3 cut off mid-frame. This can't be undone.";
 pub const OVERWRITE_CONFIRM: &str = "Replace originals";
 /// The safe default of that warning.
 pub const OVERWRITE_KEEP: &str = "Keep the originals";
@@ -291,7 +298,7 @@ pub enum Effect {
     },
     /// Switch to the app-level engine error (§4.4, D-41).
     EngineBroken,
-    /// The batch ended (the notification is P6).
+    /// The batch ended (the notification: [`batch_notification`]).
     BatchFinished(Summary),
 }
 
@@ -523,6 +530,25 @@ pub fn summary_text(s: &Summary) -> String {
         }
     }
     text
+}
+
+// ---- notifications ------------------------------------------------------------
+
+/// The "batch complete" notification (§3 step 6) as (title, body), or
+/// `None` when none is due: the setting is off, the window is in front (the
+/// user sees the summary), the engine broke during the batch (the app-level
+/// error says more, D-41), the app is closing, or nothing ran.
+pub fn batch_notification(
+    s: &Summary,
+    notify_on_complete: bool,
+    window_active: bool,
+    engine_broken: bool,
+    closing: bool,
+) -> Option<(&'static str, String)> {
+    if !notify_on_complete || window_active || engine_broken || closing || s.total == 0 {
+        return None;
+    }
+    Some(("Loudnorm", summary_text(s)))
 }
 
 // ---- drops ------------------------------------------------------------------
@@ -1199,6 +1225,64 @@ mod tests {
         let running = Summary { active: 1, ..s };
         assert_eq!(rows_still_to_run(&running, true), 1);
         assert_eq!(rows_still_to_run(&running, false), 4);
+    }
+
+    #[test]
+    fn batch_notifications() {
+        let s = Summary {
+            total: 5,
+            done: 4,
+            failed: 1,
+            ..Summary::default()
+        };
+        assert_eq!(
+            batch_notification(&s, true, false, false, false),
+            Some(("Loudnorm", "4 of 5 done, 1 failed".to_owned()))
+        );
+        // Not when switched off, in front, after a broken engine (D-41),
+        // while closing, or for an empty queue.
+        assert_eq!(batch_notification(&s, false, false, false, false), None);
+        assert_eq!(batch_notification(&s, true, true, false, false), None);
+        assert_eq!(batch_notification(&s, true, false, true, false), None);
+        assert_eq!(batch_notification(&s, true, false, false, true), None);
+        assert_eq!(
+            batch_notification(&Summary::default(), true, false, false, false),
+            None
+        );
+    }
+
+    /// D-41: a `BatchFinished` right after `EngineBroken` (nothing was
+    /// waiting) leaves the view model broken, so the app sends nothing.
+    #[test]
+    fn no_notification_after_the_engine_broke() {
+        let mut vm = ViewModel::new();
+        let now = Instant::now();
+        let effects = run(
+            &mut vm,
+            vec![
+                queued(1, "a.wav"),
+                Event::Measuring { id: id(1) },
+                Event::EngineBroken {
+                    detail: "ffmpeg crashed".into(),
+                },
+                Event::Failed {
+                    id: id(1),
+                    kind: FailureKind::Other,
+                    detail: "The audio engine is broken".into(),
+                },
+                Event::BatchFinished {
+                    summary: summary(1, 0, 1),
+                },
+            ],
+            now,
+        );
+        assert!(effects.contains(&Effect::EngineBroken));
+        let Some(Effect::BatchFinished(s)) = effects.last() else {
+            panic!("{effects:?}")
+        };
+        let broken = vm.engine_broken().is_some();
+        assert!(broken);
+        assert_eq!(batch_notification(s, true, false, broken, false), None);
     }
 
     #[test]

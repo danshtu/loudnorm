@@ -8,7 +8,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use loudnorm_core::settings::{Settings, SettingsStore};
+use loudnorm_core::settings::{LoadOutcome, Settings, SettingsStore};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// The outcome of one save, for the quiet inline notice.
@@ -22,7 +22,47 @@ enum Request {
 
 /// The handle the UI keeps.
 pub struct Autosave {
-    tx: mpsc::Sender<Request>,
+    /// `None`: read-only session, nothing is ever written.
+    tx: Option<mpsc::Sender<Request>>,
+}
+
+/// What launch makes of the settings read (P6 review): the settings to use,
+/// a notice for the user if any, and the saver. When the read did not
+/// finish in time the real file may still hold the user's settings, so
+/// the session runs on the defaults **without ever saving**: an autosave
+/// would overwrite them.
+pub fn after_load(
+    loaded: Result<LoadOutcome, mpsc::RecvTimeoutError>,
+    store: SettingsStore,
+) -> (
+    LoadOutcome,
+    Option<String>,
+    Autosave,
+    UnboundedReceiver<SaveResult>,
+) {
+    match loaded {
+        Ok(loaded) => {
+            let (saver, results) = Autosave::start(store);
+            (loaded, None, saver, results)
+        }
+        Err(e) => {
+            log::warn!("settings: not read ({e:?}); using defaults, nothing will be saved");
+            let (_tx, results) = unbounded_channel();
+            (
+                LoadOutcome {
+                    settings: Settings::default(),
+                    warnings: Vec::new(),
+                },
+                Some(
+                    "Your settings could not be read in time, so the defaults are used. \
+                     Changes are not saved until Loudnorm is restarted."
+                        .to_owned(),
+                ),
+                Autosave { tx: None },
+                results,
+            )
+        }
+    }
 }
 
 impl Autosave {
@@ -36,18 +76,38 @@ impl Autosave {
         if let Err(e) = spawned {
             log::error!("settings autosave thread not started: {e}");
         }
-        (Self { tx }, results_rx)
+        (Self { tx: Some(tx) }, results_rx)
     }
 
-    /// Saves `settings` (already sanitized, D-16) soon.
+    /// `false` in a read-only session ([`after_load`]).
+    pub fn saves(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// Saves `settings` (already sanitized, D-16) soon. Nothing in a
+    /// read-only session.
     pub fn save(&self, settings: Settings) {
-        let _ = self.tx.send(Request::Save(settings));
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Request::Save(settings));
+        }
     }
 
-    /// Waits up to `timeout` for every save sent so far (at exit).
+    /// Waits up to `timeout` for every save sent so far (at exit). Blocks
+    /// the calling thread; the UI uses [`Autosave::flush_later`].
     pub fn flush(&self, timeout: Duration) -> bool {
+        self.flush_later()
+            .is_some_and(|done| done.recv_timeout(timeout).is_ok())
+    }
+
+    /// Asks for a flush without waiting: the receiver gets `()` once every
+    /// save sent so far is done (`None` if the saver thread is gone).
+    pub fn flush_later(&self) -> Option<mpsc::Receiver<()>> {
         let (ack, done) = mpsc::channel();
-        self.tx.send(Request::Flush(ack)).is_ok() && done.recv_timeout(timeout).is_ok()
+        match &self.tx {
+            Some(tx) => tx.send(Request::Flush(ack)).ok().map(|()| done),
+            // Nothing to wait for.
+            None => ack.send(()).ok().map(|()| done),
+        }
     }
 }
 
@@ -104,6 +164,43 @@ mod tests {
         assert!(saver.flush(Duration::from_secs(10)));
         assert_eq!(store.load().settings.target, Target::Custom(-18.0));
         assert!(results.try_recv().is_ok_and(|r| r.is_ok()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P6 review: a settings read that timed out must not lead to the
+    /// defaults being autosaved over the user's real settings.
+    #[test]
+    fn a_timed_out_load_never_saves_over_the_file() {
+        let (dir, store) = temp_store("timeout");
+        let mine = Settings {
+            target: Target::Custom(-19.0),
+            ..Settings::default()
+        };
+        store.save(&mine).unwrap();
+        let path = dir.join("settings.json");
+        let before = std::fs::read(&path).unwrap();
+
+        let (loaded, notice, saver, _) =
+            after_load(Err(mpsc::RecvTimeoutError::Timeout), store.clone());
+        assert_eq!(
+            loaded.settings,
+            Settings::default(),
+            "defaults for the session"
+        );
+        assert!(notice.unwrap().contains("not saved"));
+        assert!(!saver.saves());
+        // The session edits and quits: nothing is written.
+        saver.save(Settings {
+            target: Target::Custom(-30.0),
+            ..Settings::default()
+        });
+        assert!(saver.flush(Duration::from_secs(1)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(store.load().settings, mine);
+
+        // A load in time saves as usual.
+        let (_, notice, saver, _) = after_load(Ok(store.load()), store.clone());
+        assert!(notice.is_none() && saver.saves());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

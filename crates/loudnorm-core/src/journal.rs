@@ -327,6 +327,9 @@ pub struct SweepReport {
     pub killed: Vec<u32>,
     /// Listed PIDs left alone: gone already, or not the bundled ffmpeg.
     pub ignored_pids: Vec<u32>,
+    /// Engine processes not in the journal whose app is gone (their PID
+    /// was never journaled: see [`crate::engine::OWNER_ENV`]), killed.
+    pub orphans: Vec<u32>,
     /// Temp files deleted.
     pub deleted: Vec<PathBuf>,
     /// Listed files left alone: already gone, or not shaped like a temp file.
@@ -371,8 +374,9 @@ pub fn is_temp_file_name(path: &Path) -> bool {
 /// opening the journal for this run.
 ///
 /// Kills each listed process that is still alive and whose executable is
-/// `bundled_ffmpeg`, then deletes each listed temp file, then removes the
-/// journal. A missing journal is a clean previous run; an unreadable one is
+/// `bundled_ffmpeg`, and every other `bundled_ffmpeg` process whose owning
+/// app (its [`crate::engine::OWNER_ENV`]) is no longer running. Then
+/// deletes each listed temp file, then removes the journal. A missing journal is a clean previous run; an unreadable one is
 /// removed (there is nothing it could safely tell us).
 ///
 /// Needs the [`InstanceLock`], so it can never run while another copy of
@@ -384,7 +388,9 @@ pub fn sweep(_lock: &InstanceLock, path: &Path, bundled_ffmpeg: &Path) -> SweepR
 
 pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
     let mut report = SweepReport::default();
+    let bundled = fs::canonicalize(bundled_ffmpeg).unwrap_or_else(|_| bundled_ffmpeg.to_owned());
     let Some((state, problems)) = read(path) else {
+        kill_orphans(&bundled, &mut report);
         if let Err(e) = remove_if_exists(path) {
             report.errors.push(format!("{}: {e}", path.display()));
         }
@@ -392,7 +398,6 @@ pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
     };
 
     report.errors.extend(problems);
-    let bundled = fs::canonicalize(bundled_ffmpeg).unwrap_or_else(|_| bundled_ffmpeg.to_owned());
     for entry in &state.processes {
         match kill_if_bundled(entry.pid, &bundled) {
             Ok(true) => report.killed.push(entry.pid),
@@ -400,6 +405,7 @@ pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
             Err(e) => report.errors.push(e),
         }
     }
+    kill_orphans(&bundled, &mut report);
 
     // Processes are dead now, so their files are no longer open (Windows
     // cannot delete open files).
@@ -419,6 +425,91 @@ pub(crate) fn sweep_at(path: &Path, bundled_ffmpeg: &Path) -> SweepReport {
         report.errors.push(format!("{}: {e}", path.display()));
     }
     report
+}
+
+/// Kills every process running `bundled` (canonical path) whose owning app,
+/// named by [`crate::engine::OWNER_ENV`] in its environment, is gone: that
+/// PID is not running, is a zombie (dead, not yet reaped), or is a newer
+/// process than the engine (the PID was reused). Processes without the variable (someone running the bundled
+/// ffmpeg by hand) and those of a live app are left alone.
+fn kill_orphans(bundled: &Path, report: &mut SweepReport) {
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+
+    let Ok(mut sys) = System::new() else {
+        return;
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let candidates: Vec<sysinfo::Pid> = sys
+        .processes()
+        .iter()
+        .filter(|(_, p)| {
+            p.thread_kind().is_none()
+                && p.status() != ProcessStatus::Zombie
+                && p.exe().is_some_and(|exe| {
+                    fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned()) == bundled
+                })
+        })
+        .map(|(&pid, _)| pid)
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    // The environment only for the few that run our ffmpeg.
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&candidates),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
+    );
+    let me = std::process::id();
+    let owner_of = |p: &sysinfo::Process| -> Option<u32> {
+        let prefix = format!("{}=", crate::engine::OWNER_ENV);
+        p.environ()
+            .iter()
+            .find_map(|v| v.to_str()?.strip_prefix(&prefix)?.parse().ok())
+    };
+    for pid in candidates {
+        let Some(process) = sys.process(pid) else {
+            continue;
+        };
+        let Some(owner) = owner_of(process) else {
+            continue;
+        };
+        if owner == me || report.killed.contains(&pid.as_u32()) {
+            continue;
+        }
+        let owner_alive = sys.process(sysinfo::Pid::from_u32(owner)).is_some_and(|o| {
+            o.status() != ProcessStatus::Zombie && o.start_time() <= process.start_time()
+        });
+        let owner_alive = owner_alive || {
+            // Not refreshed above unless it also runs ffmpeg: look it up.
+            let mut one = System::new().ok();
+            one.as_mut().is_some_and(|s| {
+                let opid = sysinfo::Pid::from_u32(owner);
+                s.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&[opid]),
+                    true,
+                    ProcessRefreshKind::nothing(),
+                );
+                s.process(opid).is_some_and(|o| {
+                    o.status() != ProcessStatus::Zombie && o.start_time() <= process.start_time()
+                })
+            })
+        };
+        if owner_alive {
+            continue;
+        }
+        match kill_if_bundled(pid.as_u32(), bundled) {
+            Ok(true) => report.orphans.push(pid.as_u32()),
+            Ok(false) => {}
+            Err(e) => report.errors.push(e),
+        }
+    }
 }
 
 /// Kills `pid` if it is alive and runs `bundled` (canonical path). `Ok(true)`
@@ -449,17 +540,22 @@ fn kill_if_bundled(pid: u32, bundled: &Path) -> Result<bool, String> {
     if exe != bundled {
         return Ok(false);
     }
-    if !process.kill() {
-        return Err(format!("could not kill engine process {pid}"));
-    }
+    // A process that is already exiting refuses the kill (Windows answers
+    // "access denied" while it terminates, for example when the Job Object
+    // of its dead app is closing): wait for it to go either way.
+    let sent = process.kill();
     let deadline = Instant::now() + KILL_WAIT;
     loop {
         refresh(&mut sys);
         match sys.process(spid) {
-            None => return Ok(true),
-            Some(p) if p.status() == ProcessStatus::Zombie => return Ok(true),
+            None => return Ok(sent),
+            Some(p) if p.status() == ProcessStatus::Zombie => return Ok(sent),
             Some(_) if Instant::now() > deadline => {
-                return Err(format!("engine process {pid} did not exit after kill"));
+                return Err(if sent {
+                    format!("engine process {pid} did not exit after kill")
+                } else {
+                    format!("could not kill engine process {pid}")
+                });
             }
             Some(_) => std::thread::sleep(Duration::from_millis(20)),
         }

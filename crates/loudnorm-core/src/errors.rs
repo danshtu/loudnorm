@@ -213,7 +213,9 @@ pub(crate) fn from_engine(step: Step, input: &Path, e: EngineError) -> Mapped {
     let label = step.label();
     match e {
         EngineError::Cancelled => Mapped::Cancelled,
-        EngineError::VersionMismatch { .. } => Mapped::EngineBroken(e.to_string()),
+        EngineError::VersionMismatch { .. } | EngineError::Damaged { .. } => {
+            Mapped::EngineBroken(e.to_string())
+        }
         EngineError::Spawn(io) => {
             if is_disk_full(&io) {
                 Mapped::Failed(Failure::new(
@@ -222,7 +224,11 @@ pub(crate) fn from_engine(step: Step, input: &Path, e: EngineError) -> Mapped {
                 ))
             } else if matches!(
                 io.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                // InvalidData: the file is not a program (see
+                // `engine::exe::check_runnable`).
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::InvalidData
             ) {
                 Mapped::EngineBroken(format!("{label}: could not start the engine: {io}"))
             } else {

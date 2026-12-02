@@ -37,6 +37,8 @@ async fn job(engine: &FfmpegEngine, input: &Path, output: &Path) -> NormalizeJob
         output_tp: None,
         normalization_type: None,
         decode_errors: 0,
+        decode_errors_tail_only: false,
+        decoded_secs: None,
     };
     NormalizeJob {
         input: input.to_owned(),
@@ -179,21 +181,34 @@ async fn cancel_kills_ffmpeg_within_a_second() {
     assert!(returned + gone.unwrap() < Duration::from_secs(1));
 }
 
+/// Counts the engine children started (the journal's hook).
+#[derive(Default)]
+struct Starts(std::sync::atomic::AtomicUsize);
+
+impl loudnorm_core::engine::SpawnObserver for Starts {
+    fn started(&self, _: u32, _: &Path, _: loudnorm_core::engine::SpawnKind) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn ended(&self, _: u32, _: &Path, _: loudnorm_core::engine::SpawnKind) {}
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_before_start_spawns_nothing() {
-    // A stand-in ffmpeg that leaves a marker file when it runs.
+    let Some(engine) = common::engine() else {
+        return;
+    };
+    let starts = std::sync::Arc::new(Starts::default());
+    let engine = engine.with_spawn_observer(starts.clone());
+    let started = || starts.0.load(std::sync::atomic::Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("spawned");
-    let fake = common::fake_program(dir.path(), "ffmpeg", &common::touch_script(&marker));
-    let engine = FfmpegEngine::new(&fake, &fake);
-    let input = Path::new("whatever.wav");
+    let input = dir.path().join("whatever.wav");
 
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let r = engine.measure(input, &STREAMING, &cancel).await;
+    let r = engine.measure(&input, &STREAMING, &cancel).await;
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
     let job = NormalizeJob {
-        input: input.into(),
+        input: input.clone(),
         output: dir.path().join("out.flac"),
         measured: Measurement {
             input_i: -20.0,
@@ -205,6 +220,8 @@ async fn cancel_before_start_spawns_nothing() {
             output_tp: None,
             normalization_type: None,
             decode_errors: 0,
+            decode_errors_tail_only: false,
+            decoded_secs: None,
         },
         gain: plan_gain(
             &Measurement {
@@ -217,6 +234,8 @@ async fn cancel_before_start_spawns_nothing() {
                 output_tp: None,
                 normalization_type: None,
                 decode_errors: 0,
+                decode_errors_tail_only: false,
+                decoded_secs: None,
             },
             &STREAMING,
         ),
@@ -227,14 +246,15 @@ async fn cancel_before_start_spawns_nothing() {
     let (tx, _rx) = mpsc::channel(1);
     let r = engine.normalize(&job, &tx, &cancel).await;
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
-    assert!(!marker.exists(), "a cancelled call started the engine");
+    assert_eq!(started(), 0, "a cancelled call started the engine");
 
-    // Positive control: without cancel the same stand-in does run.
+    // Positive control: without cancel the engine does start (and fails on
+    // the missing input).
     let r = engine
-        .measure(input, &STREAMING, &CancellationToken::new())
+        .measure(&input, &STREAMING, &CancellationToken::new())
         .await;
-    assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
-    assert!(marker.exists(), "the marker mechanism works");
+    assert!(matches!(r, Err(EngineError::Failed { .. })), "{r:?}");
+    assert_eq!(started(), 1, "the counting works");
 }
 
 /// Progress must never hold up the engine: a channel with room for one

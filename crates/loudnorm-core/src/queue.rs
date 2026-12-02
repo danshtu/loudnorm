@@ -293,7 +293,7 @@ struct State {
     next_id: u64,
     rows: BTreeMap<JobId, Row>,
     /// Dedupe keys of the rows, for duplicate drops.
-    keys: HashMap<OsString, JobId>,
+    keys: HashMap<DedupeKey, JobId>,
     /// Rows ready to start, oldest first. May hold stale ids (cancelled or
     /// cleared rows); they are skipped.
     pending: VecDeque<JobId>,
@@ -307,7 +307,7 @@ struct State {
 struct Row {
     /// As dropped; given to the pipeline and shown in the UI.
     path: PathBuf,
-    key: OsString,
+    key: DedupeKey,
     /// The settings at drop time (decision 9), also used by retries.
     snapshot: Arc<Settings>,
     state: JobState,
@@ -442,9 +442,14 @@ impl Queue {
     }
 
     /// Checks and queues dropped paths. Folders and non-audio files are
-    /// rejected with a reason (D-05); a file already in the queue (same
-    /// file after resolving symlinks, `.` and `..`, and case where the OS
-    /// ignores it) is not queued again, its row is highlighted instead.
+    /// rejected with a reason (D-05); a file already in the queue (the same
+    /// file on disk, however it is spelled: symlinks, `.` and `..`, letter
+    /// case on a case-insensitive volume, hard links) is not queued again,
+    /// its row is highlighted instead.
+    ///
+    /// Every file system lookup happens before the queue's lock is taken,
+    /// so a slow (network) volume delays only this call, never the events
+    /// or the other methods.
     ///
     /// Every new row keeps `snapshot` for all its runs (decision 9). If
     /// `snapshot.start_on_drop` is off, new rows wait for [`Queue::start`].
@@ -463,6 +468,9 @@ impl Queue {
         }
 
         let inner = &self.inner;
+        let prepared = inner
+            .ctx
+            .prepare_protection(candidates.iter().map(|(p, _)| p.as_path()));
         let mut st = inner.lock();
         if st.closed {
             result
@@ -475,9 +483,7 @@ impl Queue {
         }
         // Protected under the lock, so a concurrent `clear_completed`
         // cannot release the batch between protecting and queueing.
-        inner
-            .ctx
-            .protect_inputs(candidates.iter().map(|(p, _)| p.as_path()));
+        inner.ctx.protect_prepared(prepared);
         let held = !snapshot.start_on_drop;
         for (path, key) in candidates {
             if let Some(&id) = st.keys.get(&key) {
@@ -865,18 +871,96 @@ fn has_supported_extension(path: &Path) -> bool {
         .is_some_and(|e| pipeline::SUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The duplicate key of a dropped file: its canonical path (symlinks, `.`
-/// and `..` resolved), case-folded where the OS ignores case (as the
-/// pipeline's output reservations do).
-fn dedupe_key(path: &Path) -> OsString {
+/// What makes two dropped paths the same file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DedupeKey {
+    /// The file's identity on disk (device and inode on Unix, volume serial
+    /// and file index on Windows), the identity of the folder it resolves
+    /// to, and its resolved name, case-folded: one key per *path*, however
+    /// it is spelled. Two spellings of one path on a case-insensitive volume
+    /// match (same file, same folder, same folded name); a symlink matches
+    /// its target; `..` and `.` resolve away. Two files whose names differ
+    /// only in case on a case-sensitive volume do not match (different
+    /// identities), and neither do hard links of one file under other names
+    /// or in other folders (`snap1/track.flac`, `snap2/track.flac`): they
+    /// are separate files to the user, as before P6.
+    File {
+        volume: u64,
+        index: u64,
+        folder: (u64, u64),
+        name: String,
+    },
+    /// No identity available: the canonical path, case-folded where the OS
+    /// usually ignores case.
+    Path(OsString),
+}
+
+/// The duplicate key of a dropped file (see [`DedupeKey`]).
+fn dedupe_key(path: &Path) -> DedupeKey {
     let resolved = fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned());
-    if cfg!(any(windows, target_os = "macos")) {
+    let folder = resolved.parent().and_then(file_identity);
+    if let (Some((volume, index)), Some(folder)) = (file_identity(path), folder) {
+        let name = resolved
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        return DedupeKey::File {
+            volume,
+            index,
+            folder,
+            name,
+        };
+    }
+    DedupeKey::Path(if cfg!(any(windows, target_os = "macos")) {
         resolved.to_string_lossy().to_lowercase().into()
     } else {
         resolved.into_os_string()
+    })
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 FFI: GetFileInformationByHandle for the file index"
+)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+    };
+    // Attributes only, any sharing; backup semantics so folders open too.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle belongs to `file`, which is open for the whole
+    // call; `info` is a live, correctly typed out-parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) };
+    if ok == 0 {
+        return None;
     }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(_: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 #[cfg(test)]

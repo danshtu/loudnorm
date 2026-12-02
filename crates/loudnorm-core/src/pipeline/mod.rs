@@ -139,6 +139,10 @@ pub enum FileOutcome {
     EngineBroken(String),
 }
 
+/// Inputs looked up for protection ([`PipelineCtx::prepare_protection`]).
+#[derive(Debug, Clone, Default)]
+pub struct PreparedInputs(Vec<OsString>);
+
 /// Returns the free space, in bytes, of the volume holding a directory.
 pub type FreeSpaceFn = dyn Fn(&Path) -> io::Result<u64> + Send + Sync;
 
@@ -207,6 +211,28 @@ impl PipelineCtx {
         }
     }
 
+    /// [`PipelineCtx::protect_inputs`] in two steps: this one looks the
+    /// inputs up on disk (resolving symlinks, which can be slow on a network
+    /// mount) and touches no shared state; [`PipelineCtx::protect_prepared`]
+    /// then registers them at once. The queue calls this before taking its
+    /// own lock.
+    pub fn prepare_protection<P: AsRef<Path>>(
+        &self,
+        inputs: impl IntoIterator<Item = P>,
+    ) -> PreparedInputs {
+        PreparedInputs(
+            inputs
+                .into_iter()
+                .map(|p| naming::key(p.as_ref()))
+                .collect(),
+        )
+    }
+
+    /// Registers inputs looked up by [`PipelineCtx::prepare_protection`].
+    pub fn protect_prepared(&self, prepared: PreparedInputs) {
+        self.reservations.protect_keys(prepared.0);
+    }
+
     /// Ends a batch: forgets the protected inputs and the output names of
     /// finished jobs, which are otherwise kept so later jobs of the batch
     /// get `(2)` instead of overwriting them.
@@ -226,6 +252,10 @@ pub const VERIFY_WINDOW_DB: f64 = 1.0;
 pub fn is_risky(plan: &GainPlan, params: &LoudnormParams) -> bool {
     plan.limited_by_peak || plan.expected_tp > params.tp - VERIFY_WINDOW_DB
 }
+
+/// A file that decodes more than this much shorter than its header says is
+/// damaged, s.
+pub const SHORT_DECODE_TOLERANCE_SECS: f64 = 0.5;
 
 /// Extra free space required beyond the estimate: 10 % plus 10 MB.
 fn space_needed(estimate: u64) -> u64 {
@@ -522,14 +552,50 @@ async fn run_inner(
     )
     .map_err(|e| errors::from_output_io("creating a temp file in", &spec.dir, &e))?;
 
+    // A file that decodes shorter than its own header says (cut short, even
+    // on a sample boundary with no decoder error) is damaged: never the
+    // source of a replaced original; a warning otherwise (P6 review).
+    let declared_len = crate::engine::declared::declared_duration(input, &probe);
+    let mut warnings = Vec::new();
+    if let (Some(declared), Some(decoded)) = (declared_len, measured.decoded_secs)
+        && decoded < declared - SHORT_DECODE_TOLERANCE_SECS
+    {
+        let what = format!(
+            "{} has only {decoded:.2} s of audio that could be read, but its header says \
+             {declared:.2} s",
+            input.display()
+        );
+        if spec.is_original {
+            return Err(Failure::new(
+                FailureKind::Unreadable,
+                format!("{what}; the original was left unchanged"),
+            )
+            .into());
+        }
+        warnings.push(format!(
+            "{what}; the copy has only the audio that could be read"
+        ));
+    }
+
+    // Decoder errors only from data after the audio (padding, a tag; see
+    // `Measurement::decode_errors_tail_only`): the output stops at the
+    // length the file declares, so nothing decoded from that junk (a few
+    // frames of noise from random bytes) reaches it.
+    let tail_only = measured.decode_errors > 0 && measured.decode_errors_tail_only;
+    let declared = if tail_only { declared_len } else { None };
+    let mut container_args = enc.container_args.clone();
+    if let Some(secs) = declared {
+        container_args.push("-t".into());
+        container_args.push(format!("{secs:.6}").into());
+    }
     let mut nj = NormalizeJob {
         input: input.to_owned(),
         output: temp.path().to_owned(),
         measured,
         gain: plan,
-        duration: probe.duration,
+        duration: declared.or(probe.duration),
         codec_args: enc.codec_args.clone(),
-        container_args: enc.container_args.clone(),
+        container_args,
     };
     let encoded = normalize(engine, &nj, cancel, events).await?;
     let mut decode_errors = measured.decode_errors.max(encoded.decode_errors);
@@ -563,8 +629,20 @@ async fn run_inner(
     };
     cancelled(cancel)?;
 
-    let mut warnings = Vec::new();
-    if decode_errors > 0 {
+    // Errors only from data after the end of the audio (padding, a tag):
+    // the audio decoded to its declared length, with no error before its
+    // last half second (P6). Anything else counts as damage.
+    if decode_errors > 0 && tail_only && declared.is_some() {
+        warnings.push(format!(
+            "{} has {decode_errors} unreadable stretch(es) after the end of its audio \
+             (trailing data such as padding or a tag), which were left out: the copy stops \
+             at the length in the file's header, and the audio decoded to that length with \
+             no error before its last half second. Damage within that last half second \
+             would not have been noticed, and if the header understates the length by less \
+             than half a second, that much audio at the very end was cut",
+            input.display()
+        ));
+    } else if decode_errors > 0 {
         let what = format!(
             "{} has {decode_errors} damaged stretch(es) that the decoder skipped",
             input.display()
@@ -851,6 +929,8 @@ mod tests {
             output_tp: None,
             normalization_type: None,
             decode_errors: 0,
+            decode_errors_tail_only: false,
+            decoded_secs: None,
         }
     }
 

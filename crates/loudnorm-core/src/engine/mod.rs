@@ -36,6 +36,8 @@
 //!   engine child can outlive a force-quit app. The crash journal and launch
 //!   sweep (P3/P6, D-07) cover that gap.
 
+pub mod declared;
+pub mod exe;
 mod ffmpeg;
 mod loudnorm_json;
 mod probe;
@@ -50,7 +52,8 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub use ffmpeg::FfmpegEngine;
+pub use exe::ExeFormat;
+pub use ffmpeg::{FfmpegEngine, SELF_TEST_TIMEOUT};
 
 /// Which engine command a child process runs (see [`SpawnObserver`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +66,8 @@ pub enum SpawnKind {
     Normalize,
     /// `-version` during [`Engine::self_check`].
     Version,
+    /// The tiny test encode of [`Engine::self_check`].
+    SelfTest,
 }
 
 /// Told about every engine child [`FfmpegEngine`] starts, so the crash
@@ -81,10 +86,39 @@ pub trait SpawnObserver: Send + Sync {
     fn ended(&self, pid: u32, exe: &Path, kind: SpawnKind);
 }
 
+/// Set in every engine child's environment to the app's PID (P6). The
+/// launch sweep ([`crate::journal::sweep`]) uses it to find engine
+/// processes whose app is gone even when their PID never reached the
+/// journal (a force-quit between the spawn and the journal write; macOS has
+/// no kill-on-parent-death, D-30).
+pub const OWNER_ENV: &str = "LOUDNORM_ENGINE_OWNER";
+
 /// The FFmpeg release the app is pinned to. [`Engine::self_check`] refuses any
 /// other version. A test keeps this equal to `version` in
 /// `engine/engine.lock.toml`.
 pub const PINNED_FFMPEG_VERSION: &str = "9.1";
+
+/// The SHA-256 of the pinned engine binaries for one target, from
+/// `engine/engine.lock.toml` (lower-case hex).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinnedHashes {
+    /// The lock's target triple.
+    pub target: &'static str,
+    pub ffmpeg: &'static str,
+    pub ffprobe: &'static str,
+}
+
+/// The pinned hashes of the target this crate was built for, embedded at
+/// build time from `engine/engine.lock.toml`. `None` for a target the lock
+/// does not cover.
+///
+/// The launch check compares the bundled binaries with these (see
+/// [`FfmpegEngine::with_pinned_hashes`]). On macOS, signing rewrites the
+/// binaries (ad-hoc now, Developer ID later, D-10), so the bundled copies
+/// never match: packaging verifies the hash **before** signing, and the app
+/// checks the format and a test encode at launch instead.
+pub const PINNED_HASHES: Option<PinnedHashes> =
+    include!(concat!(env!("OUT_DIR"), "/pinned_hashes.rs"));
 
 /// At most this many bytes of the engine's stderr are kept for errors.
 pub const STDERR_TAIL_MAX: usize = 64 * 1024;
@@ -180,6 +214,25 @@ pub struct Measurement {
     /// still exited successfully (a damaged stretch mid-file: the decoder
     /// skips or conceals it). Counted from stderr lines; 0 for a clean file.
     pub decode_errors: u32,
+    /// From a measure pass: `true` when there were decoder errors but all
+    /// of them came **after the audio**, from data appended past its end
+    /// (MP3 zero padding or a Lyrics3 tag, FLAC trailing zeros or an ID3v1
+    /// tag). Both must hold: the audio decoded to the length the file
+    /// declares in a header near its start ([`declared::declared_duration`]:
+    /// only MP3 with a Xing/Info header, FLAC, WAV, AIFF and MP4/M4A have
+    /// one; every other format is never tail-only), within 0.5 s; and a
+    /// second decode, stopping 0.5 s before the end of the decoded audio,
+    /// has no error. The accepted risks: damage inside the last 0.5 s of
+    /// the audio passes as tail, and the pipeline cuts the output at the
+    /// declared length, so a header that understates the length by less
+    /// than 0.5 s loses that much real audio at the end. `false` when there
+    /// were no errors or no length is declared.
+    pub decode_errors_tail_only: bool,
+    /// From a measure pass: how much audio was decoded, in seconds (the
+    /// last position the pass reached). `None` if the engine did not say.
+    /// Compared with [`declared::declared_duration`] to notice a file that
+    /// is shorter than its header says, with or without decoder errors.
+    pub decoded_secs: Option<f64>,
 }
 
 /// Counts the lines in an engine's stderr that report a decoder error
@@ -219,6 +272,10 @@ pub fn count_decode_errors(stderr: &str, decoder_lines: bool) -> u32 {
 /// Safety margin under the true-peak ceiling, dB (D-27).
 pub const PEAK_MARGIN_DB: f64 = 0.1;
 
+/// A peak cap this close to the wanted gain, dB, is not "limited": the
+/// output misses the target by less than anything shown or measurable.
+pub const LIMIT_EPSILON_DB: f64 = 1e-3;
+
 /// The single gain the normalize pass applies, from [`plan_gain`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GainPlan {
@@ -248,8 +305,11 @@ pub struct GainPlan {
 pub fn plan_gain(measured: &Measurement, params: &LoudnormParams) -> GainPlan {
     let wanted = params.i - measured.input_i;
     let cap = params.tp - measured.input_tp - PEAK_MARGIN_DB;
-    let limited_by_peak = wanted > cap;
-    let gain_db = if limited_by_peak { cap } else { wanted };
+    // The gain never exceeds the cap, but a shortfall below
+    // LIMIT_EPSILON_DB (float noise in `wanted − cap`) is not reported as
+    // "limited by the peak ceiling": the target is reached.
+    let gain_db = wanted.min(cap);
+    let limited_by_peak = wanted - cap > LIMIT_EPSILON_DB;
     GainPlan {
         gain_db,
         limited_by_peak,
@@ -290,6 +350,9 @@ pub struct EngineInfo {
     pub ffmpeg: PathBuf,
     /// The `ffprobe` that was checked.
     pub ffprobe: PathBuf,
+    /// What the launch check verified, for the log: format, hash, test
+    /// encode.
+    pub checks: String,
 }
 
 /// Why an engine call failed. P3 maps these to user messages.
@@ -330,6 +393,11 @@ pub enum EngineError {
         expected: &'static str,
         found: String,
     },
+    /// The launch check found a damaged engine binary: not an executable of
+    /// this OS, not the pinned build (hash), or a test encode that failed or
+    /// hung.
+    #[error("the engine at {} is damaged: {problem}", path.display())]
+    Damaged { path: PathBuf, problem: String },
 }
 
 /// The audio engine. Object-safe, so the queue can hold an
@@ -363,7 +431,9 @@ pub trait Engine: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<Measurement, EngineError>;
 
-    /// Launch check: both binaries run and are [`PINNED_FFMPEG_VERSION`].
+    /// Launch check: the binaries are executables of this OS (and, where
+    /// configured, the pinned build), both run and are
+    /// [`PINNED_FFMPEG_VERSION`], and a tiny real encode works.
     async fn self_check(&self) -> Result<EngineInfo, EngineError>;
 }
 
@@ -388,6 +458,8 @@ mod tests {
             output_tp: None,
             normalization_type: None,
             decode_errors: 0,
+            decode_errors_tail_only: false,
+            decoded_secs: None,
         }
     }
 
@@ -432,6 +504,45 @@ mod tests {
         let g = plan_gain(&m(-20.0, -7.09, 5.0), &STREAMING);
         assert!(g.limited_by_peak);
         assert!(close(g.gain_db, 5.99));
+    }
+
+    #[test]
+    fn float_noise_at_the_cap_is_not_limited() {
+        // −14 − (−20.1) = 6.1 and −1 − (−7.2) − 0.1 = 6.1, but in floating
+        // point the cap comes out a hair under the wanted gain.
+        let m = m(-20.1, -7.2, 5.0);
+        let wanted = STREAMING.i - m.input_i;
+        let cap = STREAMING.tp - m.input_tp - PEAK_MARGIN_DB;
+        assert!(wanted > cap, "the float noise this test is about");
+        let g = plan_gain(&m, &STREAMING);
+        assert!(!g.limited_by_peak);
+        assert!(g.gain_db <= cap, "never over the cap");
+        assert!(close(g.expected_i, -14.0));
+        // A real shortfall is still reported.
+        let g = plan_gain(&self::m(-20.1, -7.0, 5.0), &STREAMING);
+        assert!(g.limited_by_peak);
+    }
+
+    /// The property behind the epsilon: over many plans, "limited" is only
+    /// reported when the output really ends up quieter than the target.
+    #[test]
+    fn limited_only_with_a_real_shortfall() {
+        let mut flagged = 0;
+        for i in 0..2000 {
+            for t in 0..50 {
+                let input_i = -40.0 + f64::from(i) * 0.0137;
+                let input_tp = input_i + 0.5 + f64::from(t) * 0.311;
+                let g = plan_gain(&m(input_i, input_tp, 5.0), &STREAMING);
+                assert!(g.expected_tp <= STREAMING.tp - PEAK_MARGIN_DB + 1e-9);
+                if g.limited_by_peak {
+                    flagged += 1;
+                    assert!(g.expected_i < STREAMING.i - LIMIT_EPSILON_DB / 2.0);
+                } else {
+                    assert!((g.expected_i - STREAMING.i).abs() <= LIMIT_EPSILON_DB);
+                }
+            }
+        }
+        assert!(flagged > 0);
     }
 
     #[test]
