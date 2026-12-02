@@ -9,7 +9,7 @@ needs more (docs/RELEASING.md).
 -->
 **Loudnorm** makes audio files a consistent loudness. Drop files on its window and it saves a normalized copy of each one next to the original, at −14 LUFS with a −1 dBTP true-peak ceiling unless you change that in Settings. It measures every file first (EBU R128, FFmpeg's `loudnorm` filter), then applies one linear gain, so the sound isn't compressed or limited. Originals are never changed unless you turn that on. It runs on Windows, macOS and Linux and needs nothing else installed: the audio engine, a minimal LGPL build of FFmpeg {{ENGINE_VERSION}}, is inside the app.
 
-Supported files: WAV, AIFF, FLAC, MP3, M4A/AAC, Ogg Vorbis, Opus and WMA.
+Supported files: WAV, AIFF, FLAC, MP3, M4A/AAC, Ogg Vorbis, Opus and WMA. Files shorter than 0.4 seconds (too short to measure) and completely silent files fail with a plain message; the rest of the batch goes on.
 
 ## Downloads
 
@@ -46,17 +46,18 @@ or open the app once, then go to **System Settings → Privacy & Security** and 
 
 - **Unsigned builds** (above). Signed and notarized builds come when the owner sets up signing.
 - **Peaks can stop a file short of the target.** Loudnorm never compresses or limits. If reaching the target would push the true peak over the ceiling, the file is raised only as far as the ceiling allows, so it ends up quieter than the target. The row shows the real result.
-- **Lossy files (MP3, AAC, Opus, WMA).** The "after" loudness is an estimate, marked as such, unless the file comes close to the peak ceiling: those files, and every Ogg Vorbis file, are measured after encoding and corrected once. Lossy copies are encoded at 96 kbps per channel or more (at most 192 kbps), so a low-bitrate original gets a larger copy, never a worse one.
+- **Lossy files (MP3, AAC, Opus, WMA).** The "after" loudness is an estimate, marked as such, unless the file comes close to the peak ceiling: those files, and every Ogg Vorbis file, are measured after encoding and corrected once. Lossy copies are encoded at 96 kbps per channel or more (at most 192 kbps; for WMA 80 and 160 kbps), so a low-bitrate original gets a larger copy, never a worse one.
 - **Only the first audio stream is kept.** Embedded cover art is not copied, and ReplayGain and R128 gain tags are removed because they describe the old loudness. Other tags are copied.
-- **"Replace the original"** (off by default) replaces each original with a re-encoded copy. Cover art, WAV `bext`/`cue`/`smpl` chunks, MP3 ratings and similar data can be lost, and ID3 2.3 tags become 2.4. Files with decoding errors are refused, except for a short damaged tail in formats whose header states the length; damage in the last half second may go unnoticed.
+- **"Replace the original"** (off by default) replaces each original with a re-encoded copy. Cover art, WAV `bext`/`cue`/`smpl` chunks, MP3 ratings and similar data can be lost, and ID3 2.3 tags become 2.4. A file with decoding errors is refused, except when its header states its length (MP3 with a Xing/Info header, FLAC, WAV, AIFF, M4A) and the whole of that length decoded; the copy is then cut to that length. Known gaps: damage in the last half second or so may go unnoticed; a header that understates the length by less than half a second, with junk after it, can cut up to that much audio; and damage the engine cannot detect (some cuts in Ogg, Opus and WMA files) is not caught.
 - **macOS: after a force quit**, the audio engine can keep running until Loudnorm is started again, which then stops it and removes the partial file.
 - **Linux X11:** dropping a very large number of files at once (around a thousand long names) is not supported. Wayland has no such limit.
 - 64-bit only: no 32-bit Windows, and no ARM build for Windows or Linux.
 
 ## Licences
 
-- **Loudnorm's own code** is not under an open-source licence yet (`LicenseRef-Loudnorm-Proprietary`, a placeholder until the owner chooses one). The Rust libraries it uses are under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 and similar), checked on every build.
-- **The audio engine** (`ffmpeg` and `ffprobe`) is FFmpeg {{ENGINE_VERSION}}, licensed under the **GNU LGPL 2.1 or later**. It contains LAME (LGPL 2.0 or later) and Opus, libogg and libvorbis (BSD 3-clause). The engine runs as separate programs that you can replace. The full licence texts are inside every package, in the `LICENSES` folder next to the engine (`Loudnorm.app/Contents/Resources/LICENSES` on macOS, `%LOCALAPPDATA%\Loudnorm\LICENSES` on Windows, `/usr/lib/loudnorm/LICENSES` for the `.deb`).
+- **Loudnorm's own code:** licence to be added.
+- **The Rust libraries** the app is built from are under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, 0BSD) and, for two of them (`dwrote`, `option-ext`, used unmodified), the Mozilla Public License 2.0, a file-level copyleft licence whose source is available from crates.io. Their notices are in `THIRD-PARTY-LICENSES.txt`, attached here and inside every package next to the `LICENSES` folder.
+- **The audio engine** (`ffmpeg` and `ffprobe`) is FFmpeg {{ENGINE_VERSION}}, licensed under the **GNU LGPL 2.1 or later**. It contains LAME (LGPL 2.0 or later) and Opus, libogg and libvorbis (BSD 3-clause). The engine runs as separate programs that you can replace. The full licence texts are inside every package, in the `LICENSES` folder next to the engine (`Loudnorm.app/Contents/Resources/LICENSES` on macOS, `%LOCALAPPDATA%\Loudnorm\LICENSES` on Windows, `/usr/lib/loudnorm/LICENSES` for the `.deb`, and `usr/lib/loudnorm/LICENSES` inside the AppImage, which `--appimage-extract` unpacks).
 - **Engine source code.** The complete corresponding source of the engine is attached to this release as `{{SOURCES}}`: the five upstream source tarballs, the build script and lock file that built these exact binaries (engine release `{{ENGINE_TAG}}`), and the licence texts. While the Loudnorm repository is private, the same source is also available to anyone who received this release, on request from the owner, for at least three years after this version was last distributed.
 
 ## Build

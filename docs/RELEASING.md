@@ -6,11 +6,20 @@ A release is one tag, `v<version>`. Pushing it runs `.github/workflows/release.y
 
 Open owner decisions that a public release depends on:
 
-- **The app's licence.** Our crates carry the placeholder `LicenseRef-Loudnorm-Proprietary` (D-14).
+- **The app's licence.** Our crates carry the placeholder `LicenseRef-Loudnorm-Proprietary` (D-14), and the release notes say "licence to be added" until it is chosen.
 - **The AAC and WMA patent question** for the bundled engine (D-26).
 - **Signing** (D-10). Until then, the release notes tell users how to open an unsigned app. See [Signing](#signing-later).
 - **The bundle identifier** `io.github.danshtu.loudnorm` (D-11). It names the settings and log folders, so change it before the first public release or never.
-- **Repository visibility.** While the repository is private, release assets are only visible to people it is shared with. The engine source is attached to every release either way (D-26, `engine/LICENSES/SOURCE-OFFER.md`).
+- **Repository settings** (once, below): a tag ruleset for `v*` and a reviewer on the `release` environment.
+
+The repository is public, so a published release and its assets are visible to everyone (a draft only to people with write access). The engine source is attached to every release (D-26, `engine/LICENSES/SOURCE-OFFER.md`), and the Rust crates' licence notices too (`THIRD-PARTY-LICENSES.txt`).
+
+## Repository settings (owner, once)
+
+The workflow already refuses a tag whose commit is not on `master`, and it can only make drafts. Two settings make sure only the owner can start or approve a release:
+
+1. **Tag ruleset for release tags.** Settings → Rules → Rulesets → New ruleset → *New tag ruleset*. Name it `release tags`, enforcement *Active*, target *Include by pattern* `v*`. Turn on *Restrict creations*, *Restrict updates* and *Restrict deletions*, and add only yourself (or the *Repository admin* role) to the bypass list. Then nobody else, and no agent with write access, can create, move or delete a `v*` tag. (The throwaway `v0.0.0-rc.1` used to test the workflow then also needs the owner, or a bypass.)
+2. **A required reviewer on the `release` environment.** The `release` job runs in the environment `release`; GitHub creates it on the first draft run, or create it under Settings → Environments → New environment. Add yourself under *Required reviewers*, and under *Deployment branches and tags* choose *Selected branches and tags* with the tag rule `v*`. The `release` job then waits for your approval before it creates the draft; everything before it (build, smoke tests, assets) still runs unattended.
 
 ## Cutting a release
 
@@ -22,7 +31,7 @@ The version is in five places, and the workflow fails unless they all agree:
 - `Cargo.lock`: run `cargo update -w` after changing `Cargo.toml`
 - `app/packaging/linux.toml`, `macos.toml` and `windows.toml`: `version`
 
-Check them, then commit through the usual PR to `dev` and merge `dev` into `master`:
+If `Cargo.lock` changed in any other way since the last release, also regenerate `THIRD-PARTY-LICENSES.txt` with `.github/scripts/third-party-licenses.sh` (CI and the release fail while it is out of date). Check the version, then commit through the usual PR to `dev` and merge `dev` into `master`:
 
 ```sh
 python3 .github/scripts/release-version.py --tag v0.2.0   # prints version=0.2.0 … or the mismatch
@@ -32,7 +41,7 @@ Use plain SemVer: `0.2.0`, or `0.2.0-rc.1` for a release candidate. Every `0.x` 
 
 ### 2. Tag
 
-Tag the merged commit on `master` and push the tag:
+Tag the merged commit on `master` and push the tag. The workflow refuses a tag whose commit is not on `origin/master`:
 
 ```sh
 git switch master && git pull
@@ -48,10 +57,10 @@ Optional, before tagging: a **dry run** builds exactly what the tag would, witho
 
 | Job | What it does |
 |---|---|
-| `version` | The tag must be `v` + the app crate's version, and the five places above must agree (`.github/scripts/release-version.py`). |
-| `build` | Calls `app-build.yml` for Linux, Windows, and macOS **arm64 and x86_64**. Each job runs `cargo xtask fetch-engine` and `verify-engine` for its target triple, builds, signs if the signing secrets exist, and packages. It then installs the package, launches the installed app headless (the engine launch check: format, pinned SHA-256 where it applies, and a test encode), and runs the §7 acceptance subset (`a01_`, `a04_`, `a05_`, `a10_`) against the packaged engine. Linux also checks Wayland, X11, the AppImage and a damaged engine. A package that fails any of these is never attached. |
-| `assets` | Renames the packages, builds the engine source bundle (`.github/scripts/engine-sources.sh`, every file checked against `engine/engine.lock.toml`), collects the engine hashes, fills in `.github/release-notes.md`, and writes `SHA256SUMS`. Uploaded as the `release-assets` artifact. |
-| `release` | Tag runs only, and the only job with `contents: write`. Creates the draft release `Loudnorm v<version>` (a pre-release for 0.x and `-rc` versions) and checks that it is still a draft with every asset. It refuses to run if a release for the tag already exists. |
+| `version` | The tagged commit must be on `origin/master`; the tag must be `v` + the app crate's version, and the five places above must agree (`.github/scripts/release-version.py`); `THIRD-PARTY-LICENSES.txt` must match `Cargo.lock`. |
+| `build` | Calls `app-build.yml` for Linux, Windows, and macOS **arm64 and x86_64**. Each job runs `cargo xtask fetch-engine` and `verify-engine` for its target triple, builds, signs if the signing secrets exist, and packages. In a release, a macOS package that could not be signed (even ad-hoc) fails the job instead of being packaged unsigned. It then installs the package, launches the installed app headless (the engine launch check: format, pinned SHA-256 where it applies, and a test encode), and runs the §7 acceptance subset (`a01_`, `a04_`, `a05_`, `a10_`) against the packaged engine. Linux also checks Wayland, X11, the AppImage and a damaged engine. A package that fails any of these is never attached. |
+| `assets` | Renames the packages, builds the engine source bundle (`.github/scripts/engine-sources.sh`: the tarballs checked against `engine/engine.lock.toml`, every file against the engine release's `SHA256SUMS`, and that release's binary hashes against the lock), copies `THIRD-PARTY-LICENSES.txt`, collects the engine hashes, fills in `.github/release-notes.md`, and writes `SHA256SUMS`. Uploaded as the `release-assets` artifact. |
+| `release` | Tag runs only, in the `release` environment, and the only job with `contents: write`. Creates the draft release `Loudnorm v<version>` (a pre-release for 0.x and `-rc` versions) and checks that it is still a draft with every asset. It goes on only when GitHub answers "release not found" for the tag: an existing release, or any error while checking, stops it, so there is never a second draft. |
 
 The draft carries:
 
@@ -61,6 +70,7 @@ The draft carries:
 | `Loudnorm-<v>-windows-x64-setup.exe` | NSIS installer, per-user (no admin prompt) |
 | `Loudnorm-<v>-linux-amd64.deb`, `Loudnorm-<v>-linux-x86_64.AppImage` | Linux x86_64 |
 | `Loudnorm-<v>-engine-sources.tar` | The engine's complete corresponding source (D-26): the five upstream tarballs, the `build-ffmpeg.sh`, `engine.lock.toml`, `buildinfo-*.txt` and `SHA256SUMS` of the engine release that built the shipped binaries, and `LICENSES/` |
+| `THIRD-PARTY-LICENSES.txt` | The licence notices of the Rust crates in the app, the same file each package carries next to the engine's `LICENSES` |
 | `engine-sha256.txt` | The engine's SHA-256 inside each package (see below) |
 | `SHA256SUMS` | SHA-256 of every other asset |
 
@@ -116,7 +126,7 @@ Needs the Apple Developer Program (USD 99 a year; handoff §9: the owner decides
 | `APPLE_PASSWORD` | the app-specific password |
 | `APPLE_TEAM_ID` | the 10-character team ID |
 
-With `APPLE_CERTIFICATE` set, the macOS job switches from ad-hoc to the step *Package (.dmg), Developer ID signed, app notarized and stapled*. It fails at once if any of the other five secrets is missing. cargo-packager imports the certificate into a temporary keychain and signs from the inside out with the hardened runtime and a secure timestamp: `ffmpeg`, `ffprobe`, `loudnorm`, then `Loudnorm.app`. It then notarizes the app with `notarytool`, staples the ticket, and signs the `.dmg`. The engine is checked against the lock before this step, and its signed hashes land in `engine-sha256.txt`.
+With `APPLE_CERTIFICATE` set, the macOS job switches from ad-hoc to the step *Package (.dmg), Developer ID signed, app notarized and stapled*. It fails at once if any of the other five secrets is missing. cargo-packager imports the certificate into a temporary keychain and signs, with the hardened runtime and a secure timestamp, every Mach-O file in the bundle (`ffmpeg`, `ffprobe` and `loudnorm`, in no fixed order among themselves), then `Loudnorm.app` itself last. Because `codesign` refuses to sign `loudnorm` while a sibling executable has no signature at all, the job first gives any unsigned engine copy (the x86_64 ones) an ad-hoc signature, which this step replaces. It then notarizes the app with `notarytool`, staples the ticket, and signs the `.dmg`. The engine is checked against the lock before this step, and its signed hashes land in `engine-sha256.txt`.
 
 On the first signed run, check the job's `macos-packages.txt`: the `## gatekeeper` section must say `accepted` with `source=Notarized Developer ID`, and the launch and acceptance steps must pass with the hardened runtime. If the hardened runtime blocks something, add an entitlements file (`entitlements = "…"` under `[macos]` in `app/packaging/macos.toml`). Then remove the macOS workaround from `.github/release-notes.md` and update D-10.
 
@@ -158,8 +168,15 @@ No other secrets are needed: the workflow's own `GITHUB_TOKEN` fetches the engin
 - **GitHub Actions:** every third-party action is pinned to a commit SHA, with its version in a comment. To update one, resolve the new tag with `gh api repos/<owner>/<action>/commits/<tag> -q .sha` and replace both the SHA and the comment.
 - **AppImage tools:** linuxdeploy, its AppImage plugin, AppRun and the AppImage runtime are pinned by version and SHA-256 in `.github/scripts/appimage-tools.sh`. cargo-packager finds them in its cache and doesn't download its unpinned defaults.
 - **cargo-packager** is pinned by version (`CARGO_PACKAGER_VERSION` in `app-build.yml`), the Rust toolchain by `rust-toolchain.toml` (D-13), and the engine by `engine/engine.lock.toml` (D-22).
-- **Reproducible engine builds:** `build-ffmpeg.sh` sets `SOURCE_DATE_EPOCH` and links the Windows binaries with `-Wl,--no-insert-timestamp`. These were added after `engine-ffmpeg-9.1-r2`, so they take effect from the next engine revision. The engine of this release is unchanged.
+- **Reproducible engine builds:** `build-ffmpeg.sh` sets `SOURCE_DATE_EPOCH` and links the Windows binaries with `-Wl,--no-insert-timestamp`. The PE header then carries the fixed `SOURCE_DATE_EPOCH` time instead of the link time (seen in the Phase 7 branch's `engine.yml` build). These were added after `engine-ffmpeg-9.1-r2`, so they take effect from the next engine revision; the engine of this release is unchanged.
+- **cargo-about** `0.9.3` generates `THIRD-PARTY-LICENSES.txt` (`about.toml`, `.github/scripts/third-party-licenses.sh`).
 
 ## Testing the workflow itself
 
-Changes to `release.yml` or `app-build.yml` are tested without publishing anything: first a dry run from the branch (`gh workflow run release.yml --ref <branch> -f dry_run=true`), then, if the draft step changed, a throwaway tag such as `v0.0.0-rc.1` on a commit whose version is `0.0.0-rc.1`, followed by deleting the draft and the tag. Phase 7 tested it this way. macOS minutes bill at 10×, and one release run uses two macOS jobs, so keep such runs few.
+Changes to `release.yml` or `app-build.yml` are tested without publishing anything:
+
+1. A dry run from the branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+2. If the draft step changed, a throwaway release candidate: a commit (on no branch) whose version is `0.0.0-rc.1`, tagged `v0.0.0-rc.1`. Its commit is not on `master`, so the run that the tag push starts stops in `version` (this checks the guard). Then run it on purpose with the testing input: `gh workflow run release.yml --ref v0.0.0-rc.1 -f dry_run=false -f unmerged_rc=true`. `unmerged_rc` is accepted only on a dispatch, only with `dry_run=false`, and only for a tag of the form `vX.Y.Z-rc.N`; a `vX.Y.Z` tag can never skip the `master` check.
+3. Check the draft with `gh release view v0.0.0-rc.1`, then delete the draft and the tag: `gh release delete v0.0.0-rc.1 --yes && git push --delete origin v0.0.0-rc.1`.
+
+Phase 7 tested the workflow this way.

@@ -44,8 +44,11 @@ versions are recorded in each release's `buildinfo-<triple>.txt`.
   `Loudnorm-<version>-engine-sources.tar`. It holds the five source tarballs
   above, the `build-ffmpeg.sh` and `engine.lock.toml` that built that
   release's engine, the engine release's `buildinfo-<triple>.txt` and
-  `SHA256SUMS` files, and this `LICENSES` folder. The release workflow checks
-  every file against `engine/engine.lock.toml` before attaching it.
+  `SHA256SUMS` files, and this `LICENSES` folder. Before attaching it, the
+  release workflow checks the tarballs against the SHA-256 values in
+  `engine/engine.lock.toml`, every downloaded file against the engine
+  release's `SHA256SUMS`, and the binary hashes in that `SHA256SUMS` against
+  the ones the lock pins (so the sources belong to the shipped binaries).
 - **Engine releases.** Every engine build is also published as a GitHub
   prerelease tagged `engine-ffmpeg-<version>-r<n>` (the tag is `release_tag`
   in `engine/engine.lock.toml`). Besides the binaries, that release carries
