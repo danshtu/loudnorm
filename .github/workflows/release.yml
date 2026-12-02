@@ -1,0 +1,214 @@
+name: Release
+
+# One tagged release -> installable builds for all three platforms, attached
+# to a DRAFT GitHub release (handoff §5 decision 11). This workflow never
+# publishes: the owner checks the draft on clean machines
+# (app/INSTALL-CHECK.md) and publishes it by hand (handoff §9). See
+# docs/RELEASING.md for the whole procedure.
+#
+# - push of a tag v<version>: the tag must equal the app crate's version.
+#   Builds and smoke-tests every package (app-build.yml), then creates the
+#   draft release with the packages, the engine source bundle, the
+#   packaged engine's hashes, SHA256SUMS and notes from .github/release-notes.md.
+# - workflow_dispatch, dry_run=true (default): the same build and the same
+#   release assets, uploaded as the `release-assets` artifact; no release.
+#   dry_run=false is only accepted on a v* tag ref (to recreate a draft).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and upload the release assets as an artifact only (no release)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          publish=false
+          if [ "$EVENT" = push ] || [ "$DRY_RUN" = false ]; then
+            if [ "$REF_TYPE" != tag ] || [[ "$REF_NAME" != v* ]]; then
+              echo "::error::a draft release needs a v* tag ref (got $REF_TYPE $REF_NAME); use dry_run=true on a branch"
+              exit 1
+            fi
+            publish=true
+          fi
+          echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+      - name: The tag equals the app crate's version
+        id: check
+        env:
+          TAG: ${{ steps.mode.outputs.publish == 'true' && github.ref_name || '' }}
+        run: python3 .github/scripts/release-version.py --tag "$TAG" --github-output "$GITHUB_OUTPUT"
+
+  # Fetch + verify the engine, build, package, install, launch check and
+  # the packaged-engine acceptance subset, on every OS and macOS architecture.
+  build:
+    needs: version
+    uses: ./.github/workflows/app-build.yml
+    with:
+      macos-targets: '["aarch64-apple-darwin", "x86_64-apple-darwin"]'
+    # The signing secrets only (docs/RELEASING.md); the signing steps stay
+    # off while they are missing.
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+
+  # Everything the release carries, as one artifact (read-only job).
+  assets:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DIST: dist
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-*
+          path: built
+      - name: Packages, under release names
+        run: |
+          mkdir -p "$DIST"
+          # one(<glob>, <release name>): exactly one package must match.
+          one() {
+            local matches=()
+            for f in $1; do [ -f "$f" ] && matches+=("$f"); done
+            if [ "${#matches[@]}" != 1 ]; then echo "::error::$1 matched ${#matches[@]} files"; exit 1; fi
+            cp "${matches[0]}" "$DIST/$2"
+          }
+          one "built/app-linux/packages/*.deb" "Loudnorm-$VERSION-linux-amd64.deb"
+          one "built/app-linux/packages/*.AppImage" "Loudnorm-$VERSION-linux-x86_64.AppImage"
+          one "built/app-macos-aarch64-apple-darwin/packages/*.dmg" "Loudnorm-$VERSION-macos-arm64.dmg"
+          one "built/app-macos-x86_64-apple-darwin/packages/*.dmg" "Loudnorm-$VERSION-macos-x86_64.dmg"
+          one "built/app-windows/packages/*-setup.exe" "Loudnorm-$VERSION-windows-x64-setup.exe"
+          chmod 755 "$DIST/Loudnorm-$VERSION-linux-x86_64.AppImage"
+      - name: Engine source bundle (D-26)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/engine-sources.sh "$DIST" "$VERSION"
+      - name: The engine's hashes as packaged (D-45)
+        run: |
+          {
+            echo "# Loudnorm $VERSION: SHA-256 of the bundled engine (ffmpeg, ffprobe) inside each package."
+            echo "# \"pinned\": byte-identical to the build pinned in engine/engine.lock.toml."
+            echo "# \"signed\": code signing rewrote the file; its pinned hash before signing follows."
+            echo "# package  path-in-package  sha256  status"
+            cat built/app-*/app-out/engine-sha256-*.txt | tr -d '\r' | sort
+          } > "$DIST/engine-sha256.txt"
+          cat "$DIST/engine-sha256.txt"
+          # 2 binaries x (deb, AppImage, 2 macOS, Windows).
+          test "$(grep -vc '^#' "$DIST/engine-sha256.txt")" = 10
+      - name: Release notes
+        env:
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          lock() { awk -v t="[$1]" -v k="$2" '/^\[/ {s=($0==t); next} s && $1==k {gsub(/"/,"",$3); print $3; exit}' engine/engine.lock.toml; }
+          export ENGINE_TAG="$(lock ffmpeg release_tag)" ENGINE_VERSION="$(lock ffmpeg version)"
+          export SOURCES="Loudnorm-$VERSION-engine-sources.tar"
+          test -n "$ENGINE_TAG" && test -n "$ENGINE_VERSION" && test -f "$DIST/$SOURCES"
+          python3 - <<'PY'
+          import os, re
+          text = open(".github/release-notes.md", encoding="utf-8").read()
+          # Drop the template's own comment block.
+          text = re.sub(r"\A<!--.*?-->\n*", "", text, flags=re.S)
+          for key in ("VERSION", "ENGINE_TAG", "ENGINE_VERSION", "SOURCES", "SHA", "RUN_URL"):
+              text = text.replace("{{" + key + "}}", os.environ[key])
+          left = re.findall(r"\{\{[A-Z_]+\}\}", text)
+          if left:
+              raise SystemExit(f"unfilled placeholders: {left}")
+          open("release-notes.md", "w", encoding="utf-8").write(text)
+          PY
+          cat release-notes.md
+      - name: SHA256SUMS (every other asset)
+        run: |
+          (cd "$DIST" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c --quiet SHA256SUMS && cat SHA256SUMS)
+          ls -l "$DIST"
+          # 5 packages, the source bundle, engine-sha256.txt and SHA256SUMS.
+          test "$(ls "$DIST" | wc -l)" = 8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/
+            release-notes.md
+
+  # The only job that can write: creates the draft. Never publishes.
+  release:
+    needs: [version, assets]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: .
+      - name: Create the draft release
+        run: |
+          (cd dist && sha256sum -c --quiet SHA256SUMS)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists; delete the draft first (docs/RELEASING.md)"
+            exit 1
+          fi
+          flags=(--draft --verify-tag --title "Loudnorm $TAG" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${flags[@]}" dist/*
+      - name: Check the draft
+        run: |
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName,assets \
+            -q '"draft=\(.isDraft) prerelease=\(.isPrerelease) tag=\(.tagName)", (.assets[] | "\(.size) \(.name)")'
+          test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = true
+          test "$(gh release view "$TAG" --json isPrerelease -q .isPrerelease)" = "$PRERELEASE"
+          want=$(ls dist | sort)
+          got=$(gh release view "$TAG" --json assets -q '.assets[].name' | sort)
+          test "$want" = "$got"
