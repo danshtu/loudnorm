@@ -1,0 +1,11 @@
+method call time=1796176635.593549 sender=:1.13 -> destination=org.freedesktop.Notifications serial=2 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "Loudnorm"
+--
+method call time=1796176647.632851 sender=:1.5 -> destination=org.freedesktop.FileManager1 serial=109 path=/org/freedesktop/FileManager1; interface=org.freedesktop.FileManager1; member=ShowItems
+   array [
+--
+method call time=1796176672.383596 sender=:1.14 -> destination=org.freedesktop.Notifications serial=6 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "Loudnorm"
+--
+method call time=1796176676.127814 sender=:1.5 -> destination=org.freedesktop.FileManager1 serial=114 path=/org/freedesktop/FileManager1; interface=org.freedesktop.FileManager1; member=ShowItems
+   array [
