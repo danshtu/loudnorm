@@ -166,6 +166,7 @@ impl LoudnormApp {
             capitalize(&texts.join("; "))
         });
         let settings = loaded.settings;
+        log::info!("settings loaded: {settings:?}");
         let (autosave, save_results) = Autosave::start(store);
 
         let mut subscriptions = vec![
