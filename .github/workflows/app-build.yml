@@ -1,8 +1,11 @@
 name: App build
 
-# Phase 5: builds the app's packages on all 3 OSes, installs each one,
-# launches it headless without a GPU, and uploads packages, logs and
-# screenshots. Manual only: macOS minutes bill at 10x (at most 3 runs).
+# Builds the app's packages on all 3 OSes, installs each one, launches it
+# headless without a GPU, and uploads packages, logs and screenshots.
+# P6: the launch check (format, pinned hash, test encode) must pass in the
+# packaged app on every OS, a damaged engine must show the engine error
+# (Linux), and the §7 acceptance tests run against each OS's packaged
+# engine. Manual only: macOS minutes bill at 10x (at most 3 runs).
 #
 # GitHub only dispatches workflows that are on the default branch or have
 # run before, so a run from a branch is started by pushing a tag:
@@ -20,6 +23,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PACKAGER_VERSION: 0.11.8
+  # The acceptance tests run against the packaged engine (LOUDNORM_FFMPEG):
+  # one file, names, empty/corrupt files, force-quit and close.
+  ACCEPTANCE: cargo test -p loudnorm-core --test acceptance -- --nocapture --test-threads=2 a01_ a04_ a05_ a10_
   OUT: target/app-out
   # The workspace release profile strips the binary.
   BUILD: cargo build --release -p loudnorm-app --locked
@@ -110,6 +116,10 @@ jobs:
           test "$rc" = 0
           grep -q 'first frame after' "$OUT/linux-x11.log"
           grep -q 'engine ok: ffmpeg 9.1 at /usr/lib/loudnorm/ffmpeg' "$OUT/linux-x11.log"
+          grep -q 'engine launch check: format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok' "$OUT/linux-x11.log"
+          # The local log file (decision 10).
+          cp "$HOME/.local/share/loudnorm/logs/loudnorm.log" "$OUT/linux-loudnorm.log"
+          grep -q 'Loudnorm 0.1.0 on ' "$OUT/linux-loudnorm.log"
           grep -q 'queue: [1-4] workers' "$OUT/linux-x11.log"
           if grep -q '^STARTUP_FAILED' "$OUT/linux-x11.log"; then exit 1; fi
 
@@ -117,6 +127,7 @@ jobs:
           "$RUNNER_TEMP/squashfs-root/AppRun" --exit-after 8 > "$OUT/linux-appimage.log" 2>&1
           cat "$OUT/linux-appimage.log"
           grep -q 'engine ok: ffmpeg 9.1 at .*squashfs-root/usr/libexec/loudnorm/ffmpeg' "$OUT/linux-appimage.log"
+          grep -q 'engine launch check: format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok' "$OUT/linux-appimage.log"
 
           # Idle CPU over 30 s with an empty window.
           loudnorm > /dev/null 2>&1 &
@@ -167,8 +178,46 @@ jobs:
           grep -q '^STARTUP backend=wayland' "$OUT/linux-wayland.log"
           grep -q 'first frame after' "$OUT/linux-wayland.log"
           grep -q 'engine ok: ffmpeg 9.1 at /usr/lib/loudnorm/ffmpeg' "$OUT/linux-wayland.log"
+          grep -q 'engine launch check: format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok' "$OUT/linux-wayland.log"
       - name: Startup guard (no display, no seat, no GPU driver -> clear exit, never hang)
         run: BIN=/usr/bin/loudnorm OUT="$OUT/guard" app/scripts/linux-startup-guard-test.sh
+      - name: A damaged engine shows the engine error and is never run
+        run: |
+          Xvfb :97 -screen 0 1280x800x24 -nolisten tcp &
+          xvfb=$!
+          sleep 2
+          for kind in garbage modified; do
+            app="$RUNNER_TEMP/damaged-$kind"
+            rm -rf "$app" && cp -a "$RUNNER_TEMP/squashfs-root" "$app"
+            ff="$app/usr/libexec/loudnorm/ffmpeg"
+            if [ "$kind" = garbage ]; then
+              # Shell commands, no #! line: the old ENOEXEC /bin/sh fallback
+              # would have run them.
+              printf 'touch stray-file\necho ffmpeg version 9.1\n' > "$ff"
+            else
+              printf '\0' >> "$ff" # still runs, but not the pinned build
+            fi
+            chmod +x "$ff"
+            mkdir -p "$RUNNER_TEMP/cwd-$kind"
+            (cd "$RUNNER_TEMP/cwd-$kind" && DISPLAY=:97 "$app/AppRun" --exit-after 10) \
+              > "$OUT/linux-damaged-$kind.log" 2>&1 &
+            pid=$!
+            sleep 7
+            DISPLAY=:97 import -window root "$OUT/screenshot-damaged-$kind.png"
+            rc=0; wait "$pid" || rc=$?
+            cat "$OUT/linux-damaged-$kind.log"
+            test "$rc" = 0
+            grep -q 'engine broken: the engine at .*/usr/libexec/loudnorm/ffmpeg is damaged' "$OUT/linux-damaged-$kind.log"
+            test ! -e "$RUNNER_TEMP/cwd-$kind/stray-file"
+          done
+          grep -q 'it is not a ELF executable' "$OUT/linux-damaged-garbage.log"
+          grep -q 'is not the pinned build' "$OUT/linux-damaged-modified.log"
+          kill "$xvfb" || true
+      - name: The packaged engine processes audio (§7 acceptance tests)
+        env:
+          LOUDNORM_FFMPEG: /usr/lib/loudnorm/ffmpeg
+          LOUDNORM_FFPROBE: /usr/lib/loudnorm/ffprobe
+        run: $ACCEPTANCE 2>&1 | tee "$OUT/linux-acceptance-packaged.log"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -202,6 +251,8 @@ jobs:
         run: $BUILD
       - name: Install cargo-packager
         run: cargo packager --version 2>/dev/null | grep -q "$CARGO_PACKAGER_VERSION" || cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+      - name: The engine is the pinned build before signing (signing changes its hash)
+        run: cargo xtask verify-engine --target aarch64-apple-darwin
       - name: Package (.dmg), ad-hoc signed (D-10) if cargo-packager allows it
         run: |
           mkdir -p app/packaging/bin "$OUT"
@@ -248,6 +299,15 @@ jobs:
           test "$rc" = 0
           grep -q 'first frame after' "$OUT/macos.log"
           grep -q 'engine ok: ffmpeg 9.1 at .*Contents/MacOS/ffmpeg' "$OUT/macos.log"
+          # macOS: signing rewrites the binaries, so the launch check is the
+          # format and a test encode (the hash was verified before signing).
+          grep -q 'engine launch check: format ffmpeg=Mach-O ffprobe=Mach-O; SHA-256 not checked; test encode ok' "$OUT/macos.log"
+          cp "$HOME/Library/Application Support/io.github.danshtu.loudnorm/logs/loudnorm.log" "$OUT/macos-loudnorm.log" || true
+      - name: The packaged (signed) engine processes audio (§7 acceptance tests)
+        run: |
+          export LOUDNORM_FFMPEG="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffmpeg"
+          export LOUDNORM_FFPROBE="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffprobe"
+          $ACCEPTANCE 2>&1 | tee "$OUT/macos-acceptance-packaged.log"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -331,6 +391,13 @@ jobs:
           $engine = (Select-String -Path "$out/windows.log" -Pattern 'engine ok: ffmpeg 9.1 at').Line
           if (-not $engine) { throw 'engine not found or broken' }
           if ($engine.Contains('\\?\')) { throw "verbatim \\?\ prefix in: $engine" }
+          $check = 'engine launch check: format ffmpeg=PE ffprobe=PE; SHA-256 matches the pinned x86_64-pc-windows-msvc build; test encode ok'
+          if (-not (Select-String -Path "$out/windows.log" -SimpleMatch -Pattern $check -Quiet)) { throw 'launch check did not pass' }
+      - name: The installed engine processes audio (§7 acceptance tests)
+        run: |
+          export LOUDNORM_FFMPEG="$LOCALAPPDATA\Loudnorm\ffmpeg.exe"
+          export LOUDNORM_FFPROBE="$LOCALAPPDATA\Loudnorm\ffprobe.exe"
+          $ACCEPTANCE 2>&1 | tee "$OUT/windows-acceptance-packaged.log"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
