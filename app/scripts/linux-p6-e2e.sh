@@ -27,6 +27,8 @@
 #   §7 40 files    long Japanese names (over GPUI's 4 KB X11 read), correct
 #                  summary, UI-thread stalls during the batch < 100 ms
 #   Show log       Settings > Show log reveals logs/loudnorm.log
+#   §7 read-only   a file in a read-only folder: "Can't write to output
+#                  folder", before any processing
 #   §7 long file   3-hour file: measuring shown, monotonic progress, Cancel
 #                  all stops it within 1 s, no partial file
 #   §7 force-quit  kill -9 mid-encode: ffmpeg gone, the next launch sweeps
@@ -62,7 +64,7 @@ if [[ -z "${INNER:-}" ]]; then
   chmod 700 "$work/run"
   Xvfb "$DISP" -screen 0 1600x1000x24 -nolisten tcp > "$OUT/xvfb.log" 2>&1 &
   xvfb=$!
-  trap 'kill $xvfb 2>/dev/null || true; rm -rf "$work"' EXIT
+  trap 'kill $xvfb 2>/dev/null || true; chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
   sleep 1
   rc=0
   # dbus-run-session ends its bus daemon when the inner script exits.
@@ -104,7 +106,7 @@ DATA=$XDG_DATA_HOME/loudnorm
 
 # ---- test files --------------------------------------------------------------
 dir=$WORK/drop
-mkdir -p "$dir" "$WORK/long" "$WORK/fq" "$WORK/many"
+mkdir -p "$dir" "$WORK/long" "$WORK/fq" "$WORK/many" "$WORK/ro"
 cp "$FIXTURES/ebu3341-1k-stereo-23dbfs.wav" "$dir/tést 音楽 file (1).wav"
 cp "$FIXTURES/pink.flac" "$dir/Ünïcödé — 日本語 mix.flac"
 cp "$FIXTURES/pink.ogg" "$dir/привет мир.ogg"
@@ -121,6 +123,8 @@ mkdir "$dir/a folder"
 for i in $(seq -w 1 40); do
   cp "$WORK/short.wav" "$WORK/many/とても長い日本語のファイル名を持つテスト用の音声ファイル番号$i.wav"
 done
+cp "$FIXTURES/ebu3341-1k-stereo-23dbfs.wav" "$WORK/ro/read only source.wav"
+chmod 555 "$WORK/ro"
 (cd "$dir" && sha256sum -- *.wav *.flac *.ogg *.mp3) > "$OUT/originals-before.txt"
 log "test dir: $dir"
 
@@ -339,6 +343,20 @@ focus_app
 xdotool key --clearmodifiers Escape
 wait_log "settings closed" 5
 
+# A read-only folder: the copy would go next to the original, which cannot
+# be written. Reported before any processing (no measuring, no encode).
+thunar_go "$WORK/ro"
+focus_thunar
+xdotool mousemove "$I1X" "$I1Y" click 1
+sleep 0.5
+drag "$I1X" "$I1Y" "$DROPX" "$((AY + 200))" ""
+wait_log 'queued ".*read only source.wav"' 30
+ro_id=$(grep -o 'row [0-9]* queued ".*read only source.wav"' "$APPLOG" | head -1 | awk '{print $2}')
+wait_log "row $ro_id failed" 30
+sleep 1
+focus_app
+shot 08b-read-only-folder
+
 # Clear the finished rows, then the long file.
 xdotool mousemove $((AX + AW - 253)) $((AY + 144)) click 1
 wait_log "clear completed" 5
@@ -459,6 +477,10 @@ check "40 long names: 40 outputs" test "$(ls "$WORK/many"/*_normalized.wav | wc 
 check "40 files: summary 44 of 45 done, 1 failed" inlogF "batch finished: 44 of 45 done, 1 failed"
 check "UI never stalled 100 ms during a batch" bash -c "! grep -E 'longest stall ([0-9]{4,}|[1-9][0-9]{2}) ms' '$OUT/ui-latency.txt' && test -s '$OUT/ui-latency.txt'"
 check "Show log reveals loudnorm.log" grep -qF "string \"$log_uri\"" "$OUT/dbus.log"
+check "read-only folder: Can't write to output folder" \
+  inlogF "row $ro_id failed kind=OutputNotWritable message=\"Can't write to output folder\""
+check "read-only folder: reported before processing" \
+  bash -c "! grep -q 'row $ro_id normalizing' '$APPLOG' && ! ls -A '$WORK/ro' | grep -q normalized"
 check "long file: progress >= 20 distinct values" test "$(sort -u "$OUT/long-progress.txt" | wc -l)" -ge 20
 # Logged to 0.1 %; the queue's own values rise strictly (core tests).
 check "long file: progress never goes down" python3 -c '
