@@ -20,7 +20,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Status
 
-Merged to `dev`: S, P1–P4 (core), E (pinned FFmpeg 9.1), P5 (GPUI interface), P6 (hardening, §7 acceptance in `docs/ACCEPTANCE.md`). Next: P7 (release). Owner hand checks on macOS/Windows pending (`app/CHECKLIST.md`).
+**All phases (S, P1–P7, E) merged to `dev`.** Releases: see `docs/RELEASING.md`. Before the first public release: see "Before the first public release" in `docs/briefs/BACKLOG.md`.
 
 ## Build
 
