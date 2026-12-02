@@ -2,6 +2,11 @@ name: CI
 
 on:
   push:
+    # Every branch and every tag except release tags: release.yml builds and
+    # tests those (a branch filter is needed, or tags-ignore alone would stop
+    # branch pushes).
+    branches: ["**"]
+    tags-ignore: ["v*"]
   pull_request:
     branches: [dev, master]
 
@@ -54,7 +59,7 @@ jobs:
       - run: cargo nextest run --workspace --no-capture -E 'test(/^a[0-9]+_/)' 2>&1 | tee acceptance.log
         shell: bash
       - run: cargo nextest run --workspace -E 'not test(/^a[0-9]+_/)'
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: acceptance-linux
@@ -95,7 +100,7 @@ jobs:
       - run: cargo nextest run --workspace --no-capture -E 'test(/^a[0-9]+_/)' 2>&1 | tee acceptance.log
         shell: bash
       - run: cargo nextest run --workspace -E 'not test(/^a[0-9]+_/)'
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: acceptance-${{ matrix.os }}
@@ -133,7 +138,7 @@ jobs:
         run: >-
           cargo nextest run -p loudnorm-core --test acceptance --run-ignored ignored-only
           --no-capture -E 'test(three_hour)' 2>&1 | tee three-hour.log
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: acceptance-three-hour
@@ -167,6 +172,23 @@ jobs:
           RUSTDOCFLAGS: -Zsanitizer=thread
           # Any report fails the job.
           TSAN_OPTIONS: halt_on_error=1
+
+  # THIRD-PARTY-LICENSES.txt (shipped in every package) must match Cargo.lock.
+  third-party-licenses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: tc
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
+        with:
+          toolchain: ${{ steps.tc.outputs.channel }}
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+      - run: .github/scripts/third-party-licenses.sh --check
 
   # Once per commit (push only).
   deny:

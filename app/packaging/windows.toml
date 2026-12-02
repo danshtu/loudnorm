@@ -18,7 +18,11 @@ icons = ["icons/32x32.png", "icons/256x256.png"]
 # The engine lands in the install dir as ffmpeg.exe and ffprobe.exe, next to
 # loudnorm.exe; LICENSES (D-26) next to them.
 external-binaries = ["bin/ffmpeg", "bin/ffprobe"]
-resources = [{ src = "../../engine/LICENSES", target = "LICENSES" }]
+resources = [
+    { src = "../../engine/LICENSES", target = "LICENSES" },
+    # The Rust crates' licence notices (generated, see about.toml), next to it.
+    { src = "../../THIRD-PARTY-LICENSES.txt", target = "THIRD-PARTY-LICENSES.txt" },
+]
 
 [nsis]
 # Per-user install: no admin prompt. The Start-menu shortcut gets the
