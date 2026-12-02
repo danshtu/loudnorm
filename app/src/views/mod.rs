@@ -1008,7 +1008,7 @@ fn log_event(event: &Event) {
         Event::Queued { id, path } => {
             log::info!("row {id} queued {:?}", path.display().to_string());
         }
-        Event::Normalizing { id, percent } => log::debug!("row {id} normalizing {percent:.0}%"),
+        Event::Normalizing { id, percent } => log::debug!("row {id} normalizing {percent:.1}%"),
         Event::Done {
             id,
             before_lufs,

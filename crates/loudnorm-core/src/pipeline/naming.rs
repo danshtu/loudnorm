@@ -515,7 +515,11 @@ mod tests {
         fs::write(s.path(1), b"first output").unwrap();
         first.keep();
         let second = pick(&r, &s, 1).unwrap();
-        assert_eq!(second.path, s.path(2), "the first output is not overwritten");
+        assert_eq!(
+            second.path,
+            s.path(2),
+            "the first output is not overwritten"
+        );
         drop(second);
         // Released with the batch.
         r.release_batch();

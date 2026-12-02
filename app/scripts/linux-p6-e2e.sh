@@ -352,7 +352,7 @@ long_id=$(grep -o 'row [0-9]* queued ".*long take.flac"' "$APPLOG" | head -1 | a
 wait_log "Measuring { id: JobId($long_id) }" 30
 sleep 20
 shot 09-long-measuring
-wait_log "row $long_id normalizing [2-9][0-9]%" $((LONG_SECS / 20 + 120))
+wait_log "row $long_id normalizing [2-9][0-9]\." $((LONG_SECS / 20 + 120))
 focus_app
 shot 10-long-normalizing
 xdotool mousemove $((AX + AW - 367)) $((AY + 144)) click 1
@@ -459,11 +459,12 @@ check "40 long names: 40 outputs" test "$(ls "$WORK/many"/*_normalized.wav | wc 
 check "40 files: summary 44 of 45 done, 1 failed" inlogF "batch finished: 44 of 45 done, 1 failed"
 check "UI never stalled 100 ms during a batch" bash -c "! grep -E 'longest stall ([0-9]{4,}|[1-9][0-9]{2}) ms' '$OUT/ui-latency.txt' && test -s '$OUT/ui-latency.txt'"
 check "Show log reveals loudnorm.log" grep -qF "string \"$log_uri\"" "$OUT/dbus.log"
-check "long file: progress >= 20 updates" test "$(wc -l < "$OUT/long-progress.txt")" -ge 20
-check "long file: progress only goes up" python3 -c '
+check "long file: progress >= 20 distinct values" test "$(sort -u "$OUT/long-progress.txt" | wc -l)" -ge 20
+# Logged to 0.1 %; the queue's own values rise strictly (core tests).
+check "long file: progress never goes down" python3 -c '
 import sys
 v = [float(l) for l in open(sys.argv[1]) if l.strip()]
-sys.exit(0 if v and all(b > a for a, b in zip(v, v[1:])) else 1)' "$OUT/long-progress.txt"
+sys.exit(0 if v and all(b >= a for a, b in zip(v, v[1:])) and v[-1] > v[0] else 1)' "$OUT/long-progress.txt"
 check "long file: cancelled within 1 s" test "$cancel_us" -lt 1000000
 check "long file: no partial, no output" bash -c "test \"\$(ls -A '$WORK/long')\" = 'long take.flac'"
 check "force-quit: a partial file existed" grep -q '\.partial\.' "$OUT/fq-before-kill.txt"
