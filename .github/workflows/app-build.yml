@@ -324,6 +324,13 @@ jobs:
           mkdir -p app/packaging/bin "$OUT"
           for b in ffmpeg ffprobe; do
             cp "engine/bin/$TARGET/$b" "app/packaging/bin/$b-$TARGET"
+            # x86_64 binaries have no linker signature (arm64 ones do), and
+            # codesign refuses to sign the app's main binary while a sibling
+            # executable is unsigned: give the copy an ad-hoc signature
+            # first. cargo-packager re-signs it; engine/bin/ stays as
+            # verified above.
+            codesign -v "app/packaging/bin/$b-$TARGET" 2>/dev/null \
+              || codesign --force -s - "app/packaging/bin/$b-$TARGET"
           done
           # Built with --target, so the binary is in target/<triple>/release.
           sed "s|^binaries-dir = .*|binaries-dir = \"../../target/$TARGET/release\"|" \
@@ -375,7 +382,8 @@ jobs:
             echo "## codesign ffmpeg"; codesign -dv --verbose=2 "$app/Contents/MacOS/ffmpeg" 2>&1 || true
             echo "## verify"; codesign --verify --deep --strict --verbose=2 "$app" 2>&1 || true
             echo "## gatekeeper"; spctl --assess --type execute --verbose=2 "$app" 2>&1 || true
-            echo "## architectures"; lipo -archs "$app/Contents/MacOS/loudnorm" "$app/Contents/MacOS/ffmpeg" "$app/Contents/MacOS/ffprobe"
+            echo "## architectures"
+            for f in loudnorm ffmpeg ffprobe; do echo "$f: $(lipo -archs "$app/Contents/MacOS/$f")"; done
             echo "## otool"; otool -L "$app/Contents/MacOS/loudnorm"
           } | tee "$OUT/macos-packages.txt"
           test -x "$app/Contents/MacOS/ffmpeg"
