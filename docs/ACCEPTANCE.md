@@ -13,49 +13,71 @@ The core decides most of §7 (naming, checks, cleanup, the journal), and the sam
 | # | §7 check | OS | Evidence | Status |
 |---|---|---|---|---|
 | 1 | One file, default settings: a correct copy next to the original, original untouched | Linux | `a01_one_file_with_default_settings` (WAV, MP3, FLAC: output name, −14 ±0.5 LU, TP ≤ −0.9, original SHA-256 and mtime unchanged); real app Wayland + X11 (4 outputs re-measured, originals `sha256sum -c` OK) | Pass |
-| 1 | | macOS | `a01_…` in CI and against the packaged, signed engine (`app-build.yml`) | CI |
-| 1 | | Windows | `a01_…` in CI and against the installed engine (`app-build.yml`) | CI |
+| 1 | | macOS | `a01_…` in CI and against the packaged, signed engine (`app-build.yml`) | Pass (CI) |
+| 1 | | Windows | `a01_…` in CI and against the installed engine (`app-build.yml`) | Pass (CI) |
 | 2 | 40 files: window responsive, correct summary | Linux | `a02_forty_files_…` (summary exact, UI-thread calls < 100 ms); real app Wayland + X11: 40 long Japanese names dropped from Thunar, all queued and done, `ui latency during the batch` longest stall (numbers below) | Pass |
-| 2 | | macOS | `a02_…` in CI (core part); window responsiveness: owner checklist step 17 | CI + owner hand check pending |
-| 2 | | Windows | `a02_…` in CI (core part); window responsiveness: owner checklist step 17 | CI + owner hand check pending |
+| 2 | | macOS | `a02_…` in CI (core part); window responsiveness: owner checklist step 17 | Pass (CI) + owner hand check pending |
+| 2 | | Windows | `a02_…` in CI (core part); window responsiveness: owner checklist step 17 | Pass (CI) + owner hand check pending |
 | 3 | A several-hours file: believable progress, quick cancel | Linux | `a03_three_hour_file_progress_and_quick_cancel` (CI job `acceptance-long`, and locally: numbers below); `a03_long_file_…` (10 min) in CI; real app Wayland + X11 with a 3-hour file: measuring shown, rising percentage, Cancel all | Pass |
-| 3 | | macOS | `a03_long_file_progress_and_quick_cancel` (10 min) in CI; the 3-hour file by hand: owner checklist step 18 | CI + owner hand check pending |
-| 3 | | Windows | `a03_long_file_progress_and_quick_cancel` (10 min) in CI; owner checklist step 18 | CI + owner hand check pending |
+| 3 | | macOS | `a03_long_file_progress_and_quick_cancel` (10 min) in CI; the 3-hour file by hand: owner checklist step 18 | Pass (CI) + owner hand check pending |
+| 3 | | Windows | `a03_long_file_progress_and_quick_cancel` (10 min) in CI; owner checklist step 18 | Pass (CI) + owner hand check pending |
 | 4 | Names with spaces, non-Latin characters, punctuation | Linux | `a04_names_…` (10 names: spaces, CJK, Cyrillic, Arabic/Hebrew, emoji, `'&;[]()#%+=@~`, a leading dash, curly quotes; every format); real app: 7 byte-exact drop paths and 40 long Japanese names on Wayland and X11 | Pass |
-| 4 | | macOS | `a04_…` in CI and against the packaged engine; real drags: P5 checklist step 5 | CI + owner hand check pending |
-| 4 | | Windows | `a04_…` in CI and against the installed engine; real drags: P5 checklist step 5 | CI + owner hand check pending |
+| 4 | | macOS | `a04_…` in CI and against the packaged engine; real drags: P5 checklist step 5 | Pass (CI) + owner hand check pending |
+| 4 | | Windows | `a04_…` in CI and against the installed engine; real drags: P5 checklist step 5 | Pass (CI) + owner hand check pending |
 | 5 | Empty or corrupt file: plain message, batch goes on | Linux | `a05_empty_and_corrupt_files_…` (empty, random bytes, truncated M4A → "Can't read this file", later files done); real app: `broken.wav` fails, 4 others done | Pass |
-| 5 | | macOS | `a05_…` in CI and against the packaged engine | CI |
-| 5 | | Windows | `a05_…` in CI and against the installed engine | CI |
+| 5 | | macOS | `a05_…` in CI and against the packaged engine | Pass (CI) |
+| 5 | | Windows | `a05_…` in CI and against the installed engine | Pass (CI) |
 | 6 | Read-only output folder reported before processing | Linux | `a06_read_only_output_folder_…` ("Can't write to output folder"; the engine is never called: 0 probes, measures, encodes) | Pass |
-| 6 | | macOS | `a06_…` in CI (`chmod 555`) | CI |
-| 6 | | Windows | `a06_…` in CI (an ACL denying "create files" to Everyone, since the read-only attribute does not stop new files on Windows) | CI |
+| 6 | | macOS | `a06_…` in CI (`chmod 555`) | Pass (CI) |
+| 6 | | Windows | `a06_…` in CI (an ACL denying "create files" to Everyone, since the read-only attribute does not stop new files on Windows) | Pass (CI) |
 | 7 | The same file dropped twice is queued once | Linux | `a07_the_same_file_twice_…` (same drop, later drop, `./`, `sub/../`, a symlink); real app: drop again → `duplicates=1`, the row lights up | Pass |
-| 7 | | macOS | `a07_…` in CI (also the other-case spelling, APFS being case-insensitive) | CI |
-| 7 | | Windows | `a07_…` in CI (also the other-case spelling, NTFS being case-insensitive) | CI |
+| 7 | | macOS | `a07_…` in CI (also the other-case spelling, APFS being case-insensitive) | Pass (CI) |
+| 7 | | Windows | `a07_…` in CI (also the other-case spelling, NTFS being case-insensitive) | Pass (CI) |
 | 8 | Reveal selects the exact output file | Linux | real app Wayland + X11: `org.freedesktop.FileManager1.ShowItems` with the output's exact URI (D-Bus log) | Pass |
 | 8 | | macOS | P5 checklist step 7 | Owner hand check pending |
 | 8 | | Windows | P5 checklist step 7 | Owner hand check pending |
 | 9 | Settings survive a restart; deleting the file restores defaults | Linux | `a09_settings_…`; real app: the dismissed note stays dismissed after a restart, and is back after `settings.json` is deleted | Pass |
-| 9 | | macOS | `a09_…` in CI; owner checklist steps 4 and 20 | CI + owner hand check pending |
-| 9 | | Windows | `a09_…` in CI; owner checklist steps 4 and 20 | CI + owner hand check pending |
+| 9 | | macOS | `a09_…` in CI; owner checklist steps 4 and 20 | Pass (CI) + owner hand check pending |
+| 9 | | Windows | `a09_…` in CI; owner checklist steps 4 and 20 | Pass (CI) + owner hand check pending |
 | 10 | Force-quit mid-batch: no partial files, next launch clean | Linux | `a10_force_quit_…` (re-exec'd app killed with SIGKILL mid-encode, relaunched: sweep, no partial, no ffmpeg, a normal run); `a10_quit_that_cuts_the_cleanup_short_…`; `a10_close_completes_…`; real app Wayland + X11: `kill -9` mid-encode, ffmpeg gone at once, the next launch deletes the partial file | Pass |
-| 10 | | macOS | `a10_…` in CI and against the packaged engine (the orphaned ffmpeg is killed by the next launch's sweep); by hand: owner checklist step 19 | CI + owner hand check pending |
-| 10 | | Windows | `a10_…` in CI (TerminateProcess; the Job Object stops ffmpeg) and against the installed engine; owner checklist step 19 | CI + owner hand check pending |
+| 10 | | macOS | `a10_…` in CI and against the packaged engine (the orphaned ffmpeg is killed by the next launch's sweep); by hand: owner checklist step 19 | Pass (CI) + owner hand check pending |
+| 10 | | Windows | `a10_…` in CI (TerminateProcess; the Job Object stops ffmpeg) and against the installed engine; owner checklist step 19 | Pass (CI) + owner hand check pending |
 
-"CI" in the status column becomes "Pass" once the PR's runs below are green.
+"Pass (CI)" means the automated evidence passed in the PR's runs below; "owner hand check pending" is the window-level part only a person can check on that OS.
 
 ## CI runs
 
-Filled in from the PR (`ci.yml` and `app-build.yml`):
+All green on commit `1ff7733` (PR #10):
 
-- `ci.yml`: _pending_
-- `ci.yml` `acceptance-long` (3-hour file, Linux): _pending_
-- `app-build.yml`: _pending_
+- **`ci.yml`**, [run 46794686104](https://github.com/danshtu/loudnorm/actions/runs/46794686104): the acceptance tests first, then the rest of the workspace, on [Linux](https://github.com/danshtu/loudnorm/actions/runs/46794686104/job/143165737439), [macOS](https://github.com/danshtu/loudnorm/actions/runs/46794686104/job/143171392700) (11 acceptance tests, then 278 tests) and [Windows](https://github.com/danshtu/loudnorm/actions/runs/46794686104/job/143171392716) (11, then 266). The `ACCEPTANCE` lines are in each job's log and its `acceptance-<os>` artifact. Highlights:
+  - macOS `a10` force-quit: `ffmpeg alive=true` after the kill (no kill-on-parent-death on macOS, D-30); the next launch's sweep `killed=[7985]`, deleted the partial file, then ran the file normally.
+  - Windows `a06`: "Can't write to output folder … Access is denied", engine calls 0/0/0. `a07` on both: the other-case spelling recognised as the same file (case-insensitive volume).
+  - `a02` (40 files), longest gap of the stand-in UI thread: 80 ms on the macOS runner, 48 ms on Windows, 18 ms locally; longest call into the queue under 0.5 ms everywhere.
+- **`ci.yml` `acceptance-long`**, [job](https://github.com/danshtu/loudnorm/actions/runs/46794686104/job/143171392747): `a03 3 h: 10800 s file generated in 69.6 s; cancel while measuring 3.8 ms; measured in 302.7 s; 80 progress updates from 0.00% to 10.89% (largest step 0.27) in 8.0 s of encoding; cancel while encoding 273 ms; no partial file, no ffmpeg left` (6 min 22 s).
+- **`app-build.yml`**, [run 46794689227](https://github.com/danshtu/loudnorm/actions/runs/46794689227) (tag `app-build-p6-2`), every OS:
+  - Linux: launch check `format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok` in the installed `.deb` (X11 and Wayland) and the AppImage; a garbage engine (`it is not a ELF executable (41 bytes)`) and a modified one (`its SHA-256 … is not the pinned build's`) both show the engine error, and no stray file appears; the acceptance tests `a01 a04 a05 a10` pass against `/usr/lib/loudnorm/ffmpeg` (6 tests).
+  - macOS: `cargo xtask verify-engine` (hash of the pinned build) **before** signing; the signed bundle's launch check `format ffmpeg=Mach-O ffprobe=Mach-O; SHA-256 not checked; test encode ok in 20 ms`; the acceptance tests pass against the signed `Loudnorm.app/Contents/MacOS/ffmpeg` (6 tests; its force-quit: `killed=[16441]`).
+  - Windows: launch check `format ffmpeg=PE ffprobe=PE; SHA-256 matches the pinned x86_64-pc-windows-msvc build; test encode ok in 86 ms` in the installed app; the acceptance tests pass against `%LOCALAPPDATA%\Loudnorm\ffmpeg.exe` (6 tests).
+- `app-build.yml` [run 46790657905](https://github.com/danshtu/loudnorm/actions/runs/46790657905) (`app-build-p6-1`) failed and led to the two fixes in `1ff7733`: the unpinned linuxdeploy AppImage plugin now rejects cargo-packager's AppRun mode, and the sweep reported an engine that Windows was already terminating as an error.
 
 ## Linux runs of the real app
 
-`app/scripts/linux-p6-e2e.sh` with the AppImage built from this branch (`cargo packager`), Mesa llvmpipe (no GPU), Thunar 4.20, weston 15, on 2026-12-01. _Numbers pending._
+`app/scripts/linux-p6-e2e.sh` with the AppImage built from commit `e310115` (`cargo packager`), Mesa llvmpipe (no GPU, so reduced motion), Thunar 4.20, weston 15, 3-hour long file, on 2026-12-01. **Wayland 40/40 checks pass, X11 40/40.** The check lists, logs, D-Bus excerpts and screenshots are in `docs/evidence/p6/` of commit `b5d5e90` (`git show b5d5e90 --stat`; removed from the tree in the next commit, as in P5).
+
+| | Wayland (nested weston) | X11 (Xvfb) |
+|---|---|---|
+| Launch check | `format ffmpeg=ELF ffprobe=ELF; SHA-256 matches the pinned x86_64-unknown-linux-gnu build; test encode ok in 18 ms` | same, 15 ms |
+| 7 items dragged from Thunar | 7 byte-exact paths; 5 queued, folder and `.txt` rejected; `broken.wav` "Can't read this file"; **4 of 5 done, 1 failed** | same |
+| Outputs re-measured | −14.30 (MP3), −13.95 (WAV), −14.01 (FLAC), −14.21 (Ogg) LUFS; originals `sha256sum -c` OK | same values |
+| Notification (window in the background) | `Notify` on D-Bus: "Loudnorm", "4 of 5 done, 1 failed" (shown by dunst) | same |
+| Reveal | `FileManager1.ShowItems` with the output's exact URI | same |
+| Same file again | `accepted=0 rejected=0 duplicates=1`, row highlighted | same |
+| 40 long Japanese names | 40 queued and done, **44 of 45 done, 1 failed** | same; `X11 drop: GPUI read 14 paths, the property holds 40` |
+| UI thread, longest stall per batch (50 ms ticks) | 9 ms (first batch), 17 ms (40 files, 6 s), 6 ms (3-hour file, 146 s) | **87 ms** (first batch: the first rows with CJK text drawn on llvmpipe), 15 ms (40 files), 3 ms (3-hour file) |
+| Show log | `ShowItems` with `…/loudnorm/logs/loudnorm.log` | same |
+| 3-hour file | "Measuring" with a seconds counter for 142 s, then 32 rising progress values; **Cancel all → Cancelled in 307 ms** (includes the UI's 500 ms event batching in reduced motion); no partial file, no output | 143 s, 31 values, **450 ms** |
+| `kill -9` mid-encode | partial file present, ffmpeg gone at once (PDEATHSIG); next launch: `swept … deleted=[".force quit 強制終了_normalized.loudnorm-47.partial.mp3"]`, folder clean, launch check passes | same |
+| Settings | the dismissed note stays dismissed after the restart; after deleting `settings.json` the defaults load (`defaults_note_dismissed: false`) | same |
 
 ## Local runs of the automated tests
 
