@@ -59,6 +59,23 @@ Re-run on this commit:
 - `app-build.yml` [run 46808685676](https://github.com/danshtu/loudnorm/actions/runs/46808685676) (tag `app-build-p6-3`), the last of the three runs: see the PR for its result.
 - `ci.yml`: the checks of PR #10 on its head commit.
 
+## Review fix round 2: overwrite-original and declared lengths
+
+The second review found the declared length still fell back to FFmpeg's duration for other formats, which follows the file size for WAV and ADTS, so a WAV or ADTS cut short could replace its original. Now:
+
+- The declared length comes only from a header the end of the file cannot change: an MP3 Xing/Info frame count, FLAC STREAMINFO, a WAV `data` chunk (RF64 → unknown), an AIFF `COMM` chunk, an MP4/M4A `mvhd`. Every other format declares nothing.
+- In overwrite-original mode a file that decodes more than 0.5 s shorter than its declared length is refused, **even with no decoder error** (a WAV cut on a sample boundary). Outside that mode the copy is made, with a row warning.
+- Junk after the audio is tolerated only for those five formats. Elsewhere any decoder error refuses the replacement.
+- **Accepted risks**, stated in the row warning, the D-35 dialog and the `Measurement` docs: (a) damage confined to the last ~0.5 s of the audio may go unnoticed; (b) if a header understates the length by less than 0.5 s and junk follows, up to that much real audio at the end is cut; (c) only MP3 with a Xing/Info header, FLAC, WAV, AIFF and M4A get junk tolerance.
+
+Tests (real engine): `pipeline::overwrite_original_refuses_short_files_and_untolerated_formats`.
+- Refused, original byte-identical: WAV cut at 31/50/73 % and on a sample boundary (0 decoder errors), AIFF and M4A cut at 50 %, ADTS cut at 31/50 %, ADTS with junk appended (47 decoder errors).
+- Ogg, Ogg with zeros, Opus and WMA with 200 KB of random bytes appended give the engine **no decoder error**: their demuxers skip the junk. Then the file decodes like a clean one and is processed as before P6, at its full length. There is nothing to refuse on.
+- WAV with junk after its `data` chunk is replaced at its full length.
+- Outside overwrite mode a short WAV gets "… but its header says …".
+
+The earlier test `overwrite_original_tolerates_junk_after_the_audio_only` (MP3/FLAC) still passes.
+
 ## CI runs
 
 First round, all green on commit `1ff7733` (PR #10):
@@ -87,7 +104,7 @@ First round, all green on commit `1ff7733` (PR #10):
 | Reveal | `FileManager1.ShowItems` with the output's exact URI | same |
 | Same file again | `accepted=0 rejected=0 duplicates=1`, row highlighted | same |
 | 40 long Japanese names | 40 queued and done, **44 of 45 done, 1 failed** | same; `X11 drop: GPUI read 14 paths, the property holds 40` |
-| UI thread, longest stall per batch (50 ms ticks) | 9 ms (first batch), 17 ms (40 files, 6 s), 6 ms (3-hour file, 146 s) | **87 ms** (first batch: the first rows with CJK text drawn on llvmpipe), 15 ms (40 files), 3 ms (3-hour file) |
+| UI thread, longest stall per batch (50 ms ticks; X11's first batch has a thin margin, 84–100 ms over several runs, on llvmpipe; accepted for the fallback platform with software rendering) | 9 ms (first batch), 17 ms (40 files, 6 s), 6 ms (3-hour file, 146 s) | **87 ms** (first batch: the first rows with CJK text drawn on llvmpipe), 15 ms (40 files), 3 ms (3-hour file) |
 | Show log | `ShowItems` with `…/loudnorm/logs/loudnorm.log` | same |
 | 3-hour file | "Measuring" with a seconds counter for 142 s, then 32 rising progress values; **Cancel all → Cancelled in 307 ms** (includes the UI's 500 ms event batching in reduced motion); no partial file, no output | 143 s, 31 values, **450 ms** |
 | `kill -9` mid-encode | partial file present, ffmpeg gone 2 s later (PDEATHSIG); next launch: `swept … deleted=[".force quit 強制終了_normalized.loudnorm-47.partial.mp3"]`, folder clean, launch check passes | same |
