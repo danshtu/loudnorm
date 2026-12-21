@@ -1,6 +1,6 @@
-# Loudnorm Live: product brief (draft v0.1)
+# Loudnorm Live: product brief (draft v0.2)
 
-Status: **draft for the owner to mark up.** This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). The engine, settings, log and release work it produced are kept (see §8).
+Status: **draft v0.2: the owner answered the open questions on 2026-12-21 (see §10).** Clickable mockup: https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD (private to the owner). This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). The engine, settings, log and release work it produced are kept (see §8).
 
 ## 1. The job
 
@@ -27,7 +27,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - **On import:** measure each track with the existing EBU R128 pass (integrated loudness and true peak) and build its waveform. A typical song takes a few seconds.
 - **At playback:** apply the gain `house level − measured loudness` in real time. No new file is written, so it's instant, lossless and reversible. This is how ReplayGain works.
 - **Peak safety:** the gain is capped so the true peak stays under the ceiling (existing decision D-27). A capped track plays a little under house level, and its pad shows a badge such as `−2.1 dB`.
-- **Default house level: −18 LUFS**, which is lower than the old app's −14. A live feed goes through a console, so headroom is free there. At −18, very few tracks are peak-capped, so almost every track truly matches. At −14, dynamic tracks hit the ceiling and come out quieter, which is the "push it into plus dB" problem.
+- **Default house level: −18 LUFS, changeable in Settings** (−14, −16, −18, −23). This is lower than the old app's −14. A live feed goes through a console, so headroom is free there. At −18, very few tracks are peak-capped, so almost every track truly matches. At −14, dynamic tracks hit the ceiling and come out quieter, which is the "push it into plus dB" problem.
 
 ## 4. Version 1 features (must have)
 
@@ -39,7 +39,8 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 
 ### 4.2 Pad grid (the launcher)
 - Each pad shows the track name, length, a small waveform, a colour, and a peak-cap badge when one applies.
-- **Click or press Return to launch.** One track plays at a time. Launching a new track fades the current one out (crossfade length is a setting, default 2 s).
+- **Click a pad to make it Next. Press its ▶ button, the Launch next button or Return to launch it.** Selecting before launching keeps a stray click from starting a track mid-show. Launching moves Next to the following ready pad, so a running order needs only Return.
+- **One track plays at a time** (owner decision). Launching a new track fades the current one out (crossfade length is a setting, default 2 s).
 - The playing pad is clearly lit and shows time remaining.
 - Reorder pads by dragging, and rename, recolour or remove them from the context menu.
 
@@ -47,6 +48,11 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - A large waveform of the current track, **coloured by loudness over time**, so quiet and loud sections stand out at a glance. It shows the playhead, elapsed time and remaining time.
 - A smaller waveform of the **selected next track** below it, so the operator can see what's coming.
 - Click the waveform to seek.
+
+### 4.3a Preview (cue) — moved into v1 by the owner
+- Each pad has a headphones button, and the Next row has a **Preview** button. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output.
+- The Next waveform shows the preview playhead, so the operator can scrub through a track to find the loud part before launching it.
+- Launching a track that is being previewed stops the preview.
 
 ### 4.4 Transport and output
 - Buttons for **Play/Pause**, **Fade out** (length is a setting, default 3 s) and **Stop**.
@@ -61,16 +67,16 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
   | Space | Pause / resume |
   | Esc | Fade out |
   | ⇧Esc | Stop now (panic) |
+  | P | Preview selected on the preview output |
 
 ### 4.5 Set and settings
 - The current set (pads, order, colours) **autosaves** and reopens exactly as it was left.
-- One small settings panel: house level, peak ceiling, crossfade length, fade-out length, output device.
+- One small settings panel: house level, peak ceiling, crossfade length, fade-out length, main output, preview output.
 
 ## 5. Next (v1.1, after v1 is used at a real event)
 
 - **Export normalized copies** (the converter): select pads, choose Export, pick a format. The existing pipeline does this.
 - **Named sets** (New / Open / Save, for example "Sunday 10am").
-- **Cue / pre-listen** on a second output (headphones) before launching.
 - **Per-pad trim** (±dB), **start and end points** (skip a silent intro), **loop**.
 - **Layering mode** (several tracks at once, for example a pad or ambience under speech).
 - **Output limiter**, so peaky tracks can reach house level instead of being capped.
@@ -111,7 +117,7 @@ macOS first. It should feel like a native Mac app: dark by default (it's used in
 | EBU R128 measurement and gain planning with peak cap (D-27, D-28) | The queue feeds pads instead of export rows | **Pad grid, now-playing and waveform views** (the GPUI views are rewritten) |
 | Settings storage, log, single instance, packaging, release pipeline | Settings: new fields (house level, fades, device). Export settings move under Export | Analysis cache and set autosave |
 
-The playback engine is the one real unknown. **Proposed spike:** decode with the bundled FFmpeg to PCM in memory (one decoder for every format) and play through `cpal` (CoreAudio on macOS). It passes if launch-to-sound is under 50 ms, a 1-hour session plays without a dropout while 20 files are imported at the same time, and device switching works.
+The playback engine is the one real unknown. **Proposed spike:** decode with the bundled FFmpeg to PCM in memory (one decoder for every format) and play through `cpal` (CoreAudio on macOS). It must drive two outputs at once (main and preview), on the same or different devices. It passes if launch-to-sound is under 50 ms, a 1-hour session plays without a dropout while 20 files are imported at the same time, and device switching works.
 
 ## 9. Version 1 is done when
 
@@ -121,10 +127,11 @@ The playback engine is the one real unknown. **Proposed spike:** decode with the
 - Importing 30 files while a track plays causes no audible glitch.
 - Unplugging the output device shows a banner and doesn't crash. Plugging it back in and choosing it again works.
 - Quitting and relaunching restores the set exactly.
+- Preview plays only on the preview output; nothing of it reaches the main output.
 
-## 10. Open questions for the owner
+## 10. Owner decisions (2026-12-21)
 
-1. **One track at a time** (crossfade on launch), or should v1 allow layering, such as ambience under a reading?
-2. **House level −18 LUFS** OK, or is there a level your console or venue is already set up around?
-3. **Pre-listen on headphones**: is it needed for v1, or is the "next" waveform enough?
-4. **Platforms:** macOS only for v1 (faster), or keep Windows and Linux builds going as the old app did?
+1. **One track at a time** in v1, with a crossfade on launch. Layering stays in §5.
+2. **House level −18 LUFS** by default, changeable in Settings.
+3. **Preview on headphones is a v1 feature** (§4.3a).
+4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on.
