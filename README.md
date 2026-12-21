@@ -13,6 +13,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 | File | Purpose |
 |---|---|
 | [`docs/00-agent-handoff.md`](docs/00-agent-handoff.md) | The spec: product, requirements, architecture decisions, phases, acceptance checks. Authoritative. |
+| [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md) | **Draft:** new direction (live launcher + leveler + waveform). Supersedes the handoff's product sections once approved. |
 | [`docs/01-rust-build-plan.md`](docs/01-rust-build-plan.md) | Phase 0 result: stack choice, repo layout, core interfaces, per-phase Rust work and gates, open questions. |
 | [`docs/decision-log.md`](docs/decision-log.md) | Every decision not dictated by the spec, with its reason and phase. |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | The handoff §7 acceptance checks, per OS, with their evidence. |
