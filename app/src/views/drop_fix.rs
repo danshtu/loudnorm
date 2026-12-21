@@ -1,5 +1,6 @@
-//! Works around a defect in GPUI (`gpui-pre` 0.3.14): after any key press,
-//! files dragged in from the file manager are ignored.
+//! Works around a defect in GPUI (`gpui` 0.3.0, also present in `gpui-pre`
+//! 0.3.14): after any key press, files dragged in from the file manager are
+//! ignored.
 //!
 //! GPUI tracks the last input modality and treats nothing as hovered while
 //! it is "keyboard" (`HitboxId::is_hovered`), so that keyboard navigation

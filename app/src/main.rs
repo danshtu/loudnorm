@@ -129,31 +129,27 @@ fn main() {
         })
         .detach();
 
-        let opened = match launch {
+        match launch {
             Launch::Ready(backend) => open_main_window(*backend, exit_after, cx),
             Launch::AlreadyRunning => open_already_running(cx),
-        };
-        if let Err(e) = opened {
-            // `cx.quit()` does not stop the Linux event loop at this point
-            // (the process would hang), so exit directly.
-            platform::fail(
-                platform::EXIT_NO_WINDOW,
-                &format!(
-                    "could not open a window: {e:#}. A GPU driver or a software renderer is \
-                     needed (Linux: Mesa Vulkan or EGL; Windows: any Direct3D 11 adapter, WARP \
-                     included; macOS: Metal)."
-                ),
-            );
         }
-        cx.activate(true);
     });
 }
 
-fn open_main_window(
-    backend: Backend,
-    exit_after: Option<u64>,
-    cx: &mut App,
-) -> gpui_kit::Result<()> {
+fn fail_no_window(e: impl std::fmt::Display) -> ! {
+    // `cx.quit()` does not stop the Linux event loop at this point
+    // (the process would hang), so exit directly.
+    platform::fail(
+        platform::EXIT_NO_WINDOW,
+        &format!(
+            "could not open a window: {e:#}. A GPU driver or a software renderer is \
+             needed (Linux: Mesa Vulkan or EGL; Windows: any Direct3D 11 adapter, WARP \
+             included; macOS: Metal)."
+        ),
+    );
+}
+
+fn open_main_window(backend: Backend, exit_after: Option<u64>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(760.), px(640.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -161,7 +157,7 @@ fn open_main_window(
         app_id: Some(platform::MAIN_BINARY.to_owned()),
         ..TitleBar::window_options()
     };
-    let (handle, view) = open_window(options, cx, move |window, cx| {
+    let opening = open_window(options, cx, move |window, cx| {
         window.set_window_title(platform::APP_NAME);
         let view =
             cx.new(|cx| LoudnormApp::new(backend, exit_after.map(Duration::from_secs), window, cx));
@@ -172,37 +168,46 @@ fn open_main_window(
                 .unwrap_or(true)
         });
         view
-    })?;
-    // App-level, so the macOS menu works even when nothing is focused.
-    // Deferred: a key binding dispatches while the window is being updated,
-    // and the window can't be updated again from inside that dispatch.
-    let on_quit = view.clone();
-    cx.on_action(move |_: &Quit, cx| {
-        let view = on_quit.clone();
-        cx.defer(move |cx| {
-            let updated = handle.update(cx, |_, window, cx| {
-                view.update(cx, |this, cx| this.quit_requested(window, cx));
-            });
-            if let Err(e) = updated {
-                log::warn!("quit: {e:#}");
-            }
-        });
     });
-    cx.on_action(move |_: &OpenSettings, cx| {
-        let view = view.clone();
-        cx.defer(move |cx| {
-            let updated = handle.update(cx, |_, window, cx| {
-                view.update(cx, |this, cx| this.show_settings(window, cx));
+    cx.spawn(async move |cx| {
+        let (handle, view) = match opening.await {
+            Ok(pair) => pair,
+            Err(e) => fail_no_window(e),
+        };
+        cx.update(|cx| {
+            // App-level, so the macOS menu works even when nothing is focused.
+            // Deferred: a key binding dispatches while the window is being updated,
+            // and the window can't be updated again from inside that dispatch.
+            let on_quit = view.clone();
+            cx.on_action(move |_: &Quit, cx| {
+                let view = on_quit.clone();
+                cx.defer(move |cx| {
+                    let updated = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |this, cx| this.quit_requested(window, cx));
+                    });
+                    if let Err(e) = updated {
+                        log::warn!("quit: {e:#}");
+                    }
+                });
             });
-            if let Err(e) = updated {
-                log::warn!("open settings: {e:#}");
-            }
+            cx.on_action(move |_: &OpenSettings, cx| {
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    let updated = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |this, cx| this.show_settings(window, cx));
+                    });
+                    if let Err(e) = updated {
+                        log::warn!("open settings: {e:#}");
+                    }
+                });
+            });
+            cx.activate(true);
         });
-    });
-    Ok(())
+    })
+    .detach();
 }
 
-fn open_already_running(cx: &mut App) -> gpui_kit::Result<()> {
+fn open_already_running(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(440.), px(200.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -210,11 +215,17 @@ fn open_already_running(cx: &mut App) -> gpui_kit::Result<()> {
         app_id: Some(platform::MAIN_BINARY.to_owned()),
         ..TitleBar::window_options()
     };
-    open_window(options, cx, |window, cx| {
+    let opening = open_window(options, cx, |window, cx| {
         window.set_window_title(platform::APP_NAME);
         cx.new(|cx| AlreadyRunning::new(window, cx))
-    })?;
+    });
     // Nothing runs in this copy: quitting needs no prompt.
     cx.on_action(|_: &Quit, cx| cx.quit());
-    Ok(())
+    cx.spawn(async move |cx| {
+        if let Err(e) = opening.await {
+            fail_no_window(e);
+        }
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }

@@ -11,7 +11,7 @@ This plan turns `00-agent-handoff.md` (the spec) into a Rust build. It is the **
 | Layer | Choice | Version policy |
 |---|---|---|
 | Language | Rust, stable channel, edition 2024 | Pinned in `rust-toolchain.toml` (D-13) |
-| UI | **GPUI** via the crates.io snapshot **`gpui-pre =0.3.14`** (Zed `f126950`) and **`gpui-kit =0.11.0`** (Longbridge component library). No webview. | Exact `=` pins, so bumps are deliberate (D-12) |
+| UI | **GPUI** via official **`gpui =0.3.0`** (`zed-industries/gpui`) and **`gpui-kit =1.0.0`** (Longbridge component library). No webview. | Exact `=` pins, so bumps are deliberate (D-12, D-52) |
 | Async runtime | `tokio` (process, sync, rt-multi-thread) | Lockfile |
 | Audio engine | **FFmpeg** 9.1 (`loudnorm` measurement, linear-gain apply) plus `ffprobe`. A **custom minimal LGPL build** shipped next to the app binary as separate executables. | Pinned in `engine/engine.lock.toml` with a SHA-256 per target (D-22) |
 | Packaging | `cargo-packager`: `.dmg` on macOS, NSIS `.exe` on Windows, `.deb` and `.AppImage` on Linux. Sidecars go in `Contents/MacOS/`, next to the `.exe`, and in `/usr/lib/loudnorm/` respectively. | Pinned in CI |
@@ -215,7 +215,7 @@ Moved to [`decision-log.md`](decision-log.md), the single source of decisions.
 
 ## 9. Open risks
 
-- **GPUI lineage and churn (D-12).** `gpui-pre` is a weekly snapshot published by one account, and `gpui-kit` ships breaking minors every 1–3 weeks. Stay on the exact pins; bump only deliberately, with the supply-chain diff script from the spike.
+- **GPUI churn (D-12, D-52).** Official `gpui` now ships from `zed-industries/gpui` (retiring the `gpui-pre` snapshot lineage risk, aside from `gpui-pre-macros`), while `gpui-kit` moves fast. Stay on exact pins and bump only deliberately.
 - **Interactive Windows behaviour is unverified** until the Phase 5 gate (the owner waived it for the spike).
 - **Long-file progress.** Formats without a reliable duration (some VBR MP3s without a Xing header) show indeterminate progress. Fall back to bytes read if `duration` is missing.
 - **The FFmpeg build matrix is the longest pole in CI.** Start `engine.yml` in parallel with Phase 1 so Phase 2 isn't blocked.
