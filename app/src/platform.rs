@@ -124,7 +124,7 @@ pub fn x11_window_id(_: &gpui_kit::Window) -> Option<u32> {
     None
 }
 
-/// The complete list of an X11 drop. GPUI (gpui-pre-linux 0.3.14,
+/// The complete list of an X11 drop. GPUI (`gpui_platform_linux` 0.3.0,
 /// `x11/client.rs`) reads only the first 4 KB of the `XDND_DATA` property it
 /// fills on its window, so a drop of many long names loses the rest
 /// silently (40 long Japanese names gave 17 rows). The property stays on the

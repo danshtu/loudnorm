@@ -2,7 +2,7 @@
 
 A small desktop app for Windows, macOS, and Linux that normalizes audio files to a consistent loudness (EBU R128, two-pass FFmpeg `loudnorm`). Drop files on the window; get normalized copies saved next to the originals.
 
-**Stack:** Rust · GPUI (gpui-pre + gpui-kit) · bundled, pinned LGPL FFmpeg 9.1.
+**Stack:** Rust · GPUI (gpui + gpui-kit) · bundled, pinned LGPL FFmpeg 9.1.
 
 ## Branches
 

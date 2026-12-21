@@ -17,6 +17,7 @@ accepted = [
     "MPL-2.0",
     "CC0-1.0",
     "0BSD",
+    "BSL-1.0",
 ]
 targets = [
     "x86_64-unknown-linux-gnu",
@@ -183,18 +184,6 @@ path = "license-apache-2.0"
 license = "Apache-2.0"
 checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
 
-# windows-targets: license-mit / license-apache-2.0 (Copyright (c) Microsoft Corporation.), identical in every version used
-[windows-targets.clarify]
-license = "MIT OR Apache-2.0"
-[[windows-targets.clarify.files]]
-path = "license-mit"
-license = "MIT"
-checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-[[windows-targets.clarify.files]]
-path = "license-apache-2.0"
-license = "Apache-2.0"
-checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-
 # windows-threading: license-mit / license-apache-2.0 (Copyright (c) Microsoft Corporation.), identical in every version used
 [windows-threading.clarify]
 license = "MIT OR Apache-2.0"
@@ -215,30 +204,6 @@ path = "license-mit"
 license = "MIT"
 checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
 [[windows-version.clarify.files]]
-path = "license-apache-2.0"
-license = "Apache-2.0"
-checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-
-# windows_x86_64_gnu: license-mit / license-apache-2.0 (Copyright (c) Microsoft Corporation.), identical in every version used
-[windows_x86_64_gnu.clarify]
-license = "MIT OR Apache-2.0"
-[[windows_x86_64_gnu.clarify.files]]
-path = "license-mit"
-license = "MIT"
-checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-[[windows_x86_64_gnu.clarify.files]]
-path = "license-apache-2.0"
-license = "Apache-2.0"
-checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-
-# windows_x86_64_msvc: license-mit / license-apache-2.0 (Copyright (c) Microsoft Corporation.), identical in every version used
-[windows_x86_64_msvc.clarify]
-license = "MIT OR Apache-2.0"
-[[windows_x86_64_msvc.clarify.files]]
-path = "license-mit"
-license = "MIT"
-checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-[[windows_x86_64_msvc.clarify.files]]
 path = "license-apache-2.0"
 license = "Apache-2.0"
 checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
@@ -287,7 +252,7 @@ path = "LICENSE_APACHE-2.0"
 license = "Apache-2.0"
 checksum = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
 
-# notify 8.2.2 (its CC0 file carries SPDX template markup; the script strips the markup)
+# notify 9.0.1 (its CC0 file carries SPDX template markup; the script strips the markup)
 [notify.clarify]
 license = "CC0-1.0"
 [[notify.clarify.files]]
@@ -311,7 +276,7 @@ path = ".licenses/Ethiraric-MIT"
 license = "MIT"
 checksum = "90f4ea53f408858ba4886f57b8e3ceac876eefbb59c20f0844f0abbfa59e2749"
 
-# gpui-kit-assets 0.11.0: code Apache-2.0 (no file in the package); embedded Lucide icons ISC, the Feather-derived ones MIT (LICENSE-LUCIDE)
+# gpui-kit-assets 1.0.0: code Apache-2.0 (no file in the package); embedded Lucide icons ISC, the Feather-derived ones MIT (LICENSE-LUCIDE)
 [gpui-kit-assets.clarify]
 license = "Apache-2.0 AND ISC AND MIT"
 [[gpui-kit-assets.clarify.files]]
