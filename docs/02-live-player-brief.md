@@ -37,9 +37,10 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - Results are cached, so re-importing a known file is instant.
 - Bad file: the pad shows a short reason ("Can't read this file"). If a file was moved or deleted, the pad shows "Missing" with a **Locate…** action.
 
-### 4.2 Pad grid (the launcher)
+### 4.2 The set: pads or list (the launcher)
+- The lower half shows the same set two ways, switched with one control: **Pads** (a launchpad grid) or **List** (rows in running order, each with its waveform, leveling and length). Selection, playback and preview carry over between them.
 - Each pad shows the track name, length, a small waveform, a colour, and a peak-cap badge when one applies.
-- **Click a pad to make it Next. Press its ▶ button, the Launch next button or Return to launch it.** Selecting before launching keeps a stray click from starting a track mid-show. Launching moves Next to the following ready pad, so a running order needs only Return.
+- **Click a pad to make it Next. Double-click it, press its ▶ button (shown on hover), the Launch next button or Return to launch it.** Selecting before launching keeps a stray click from starting a track mid-show. Launching moves Next to the following ready pad, so a running order needs only Return.
 - **One track plays at a time** (owner decision). Launching a new track fades the current one out (crossfade length is a setting, default 2 s).
 - The playing pad is clearly lit and shows time remaining.
 - Reorder pads by dragging, and rename, recolour or remove them from the context menu.
@@ -88,26 +89,13 @@ Effects or EQ, tempo sync or beat-matching, quantized clip launching or scenes, 
 
 ## 7. Interface
 
-macOS first. It should feel like a native Mac app: dark by default (it's used in dark rooms), SF fonts, standard menus and ⌘ shortcuts, full-screen support, and large hit targets.
+macOS first, and it should feel like a native Mac app: dark (it's used in dark rooms), SF fonts, standard menus and ⌘ shortcuts, full-screen support. **The clickable mockup is the reference for layout and look**; these are the rules behind it.
 
-```
-┌───────────────────────────────────────────────────────────────────────┐
-│ ● ● ●   Loudnorm Live      House −18 LUFS   Output: Scarlett 2i2   ⚙ │
-├───────────────────────────────────────────────────────────────────────┤
-│ NOW PLAYING  Track Name                               2:14 / −1:48   │
-│ ▁▂▃▅▇▇▆▇█▇▆▅▃▂▂▃▅▇██▇▇│▆▅▅▆▇▇▆▅▄▃▂▁                       ▮▮ meter   │
-│ NEXT  Other Track                                                     │
-│ ▁▁▁▂▂▂▃▃▅▆▇▇▇▆▇▇▇▆▅▃▂▁                                               │
-│                         [ ▶ ❚❚ ]   [ Fade out ]   [ ■ Stop ]          │
-├───────────────────────────────────────────────────────────────────────┤
-│ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐     │
-│ │ Walk-in  │ │ Opener   │ │▶ Track   │ │ Reflect  │ │ Outro    │     │
-│ │ ▂▃▅▃▂    │ │ ▅▇▇▆▇    │ │ ▃▇█▆▃    │ │ ▁▂▂▂▁    │ │ ▃▅▃▂▁    │     │
-│ │ 4:12     │ │ 3:40 −2dB│ │ −1:48    │ │ analyzing│ │ 5:02     │     │
-│ └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘     │
-│                       Drop audio files here to add                    │
-└───────────────────────────────────────────────────────────────────────┘
-```
+- **Top half: the waveform.** The playing track, drawn as a continuous detailed waveform with no box around it. Blue is quiet and amber is loud. The part already played is dimmed, so the bright part is what's still to come. The Next track sits under it on one line, beside Preview and Launch next.
+- **Bottom half: the set**, as pads or a list (§4.2).
+- **Pads are solid colour**, with the track's waveform as a silhouette along the bottom. A playing pad fills from left to right as it plays. The Next pad has a white ring. Empty slots stay faintly visible, so the grid keeps its shape.
+- **Colour means one thing at a time.** Pad colour identifies the track (chosen by the user); blue to amber is loudness; amber text is a warning. No borders around panels, and only one bright button: Launch next.
+- Preview and ▶ on a pad or row appear on hover or keyboard focus, so the set stays readable at a glance.
 
 ## 8. What this means for the existing code
 
