@@ -2,6 +2,8 @@
 
 A small desktop app for Windows, macOS, and Linux that normalizes audio files to a consistent loudness (EBU R128, two-pass FFmpeg `loudnorm`). Drop files on the window; get normalized copies saved next to the originals.
 
+**Being replaced by Loudnorm Live**, a player for live events in which every song leaves at the same loudness. Start with [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md).
+
 **Stack:** Rust · GPUI (gpui-pre + gpui-kit) · bundled, pinned LGPL FFmpeg 9.1.
 
 ## Branches
@@ -12,8 +14,8 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 | File | Purpose |
 |---|---|
-| [`docs/00-agent-handoff.md`](docs/00-agent-handoff.md) | The spec: product, requirements, architecture decisions, phases, acceptance checks. Authoritative. |
-| [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md) | **Loudnorm Live**, the new direction: live launcher, leveler and waveform guide. Start here for new work. |
+| [`docs/00-agent-handoff.md`](docs/00-agent-handoff.md) | The spec: product, requirements, architecture decisions, phases, acceptance checks. Authoritative for the batch app; `02`–`05` are for Live. |
+| [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md) | **Loudnorm Live**, the new direction: live launcher, leveler and waveform guide. It replaces the batch app at release. Start here for new work. |
 | [`docs/03-live-technical-design.md`](docs/03-live-technical-design.md) | Live: how it's built, and the measurements behind it. |
 | [`docs/04-live-ui-spec.md`](docs/04-live-ui-spec.md) | Live: layout, colours, texts and keys, with screenshots. |
 | [`docs/05-live-build-plan.md`](docs/05-live-build-plan.md) | Live: Linux setup, phases and gates, open questions. |

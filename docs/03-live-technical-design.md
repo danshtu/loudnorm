@@ -24,10 +24,10 @@ These were tested on 2026-12-23 with the pinned FFmpeg 9.1 Linux build (hash che
 crates/loudnorm-core    exists. Engine process control, settings storage, log, journal, instance lock.
 crates/loudnorm-live    NEW. Everything Live does, with no UI types.
 app-live                NEW. GPUI binary: views, key handling, menus. No logic of its own.
-app                     exists. The batch app. Untouched until the owner decides its future (05 §5).
+app                     exists. The batch app. Works until L8, then deleted, and app-live takes its place.
 ```
 
-A separate crate and binary keep the finished batch app building and releasable while Live is under construction. The same rule as before applies (D-04): logic never depends on the UI.
+**Live replaces the batch app** (owner, 2026-12-23). Until L8 the old one stays, for two reasons: `app-live` takes over working parts of it (§8), and it's the only way to export normalized files until v1.1. `loudnorm-core` and its tests stay for good. It was never released, so no user data has to be moved. The same rule as before applies (D-04): logic never depends on the UI.
 
 ```
 loudnorm-live/src/
@@ -71,7 +71,7 @@ Import decodes each track once to **48 kHz stereo 32-bit float** and keeps it in
 - **Cost:** 23 MB per minute. A 40-minute service is about 0.9 GB.
 - **Location:** the OS cache folder, never inside the set, so sets stay small to copy.
 - **Key:** SHA-256 of the source file plus a format version. The same song in three sets is cached once.
-- **Limit:** 10 GB (about 7 hours of audio). The least recently used go first, but never tracks of the open set, the playing track or the preview.
+- **Limit:** 10 GB (about 7 hours of audio). The least recently used go first, but never tracks of the open set, the playing track, the track it continues into, or the preview.
 - **Safe to delete at any time.** A missing entry is rebuilt when its set opens, at about 1–4 s per track, several at once. The pad shows "Preparing…" until then.
 - Written to a temp file, then renamed, like every other file here (D-07).
 
@@ -85,15 +85,18 @@ A **voice** is one track playing from one position: a reader thread, a ring buff
 
 | Action | New voice | Old voice |
 |---|---|---|
-| Launch while something plays | full level at once (5 ms ramp against clicks) | fades out over the crossfade length |
+| Launch while something plays | full level at once (5 ms ramp against clicks), or fades in over the crossfade length if that setting is on | fades out over the crossfade length |
 | Launch while stopped or paused | full level at once | none; a paused track is dropped |
 | Jump (⌥-click, ⌥←/→) | 10 ms fade-in | 10 ms fade-out |
 | Fade out | none | fades over the fade-out length, then stops |
 | Stop | none | 10 ms fade, then stops |
 | Pause / resume | none | 10 ms fade, position kept; fades and crossfades freeze and continue |
-| Track ends | none | stops. Nothing starts by itself. |
+| Track ends | none | stops |
+| Track ends, marked Continue | the following track, starting on the very next sample at full level | ends |
 
-The new song starting at full level, not fading in, keeps its first beat. **This and "nothing starts by itself" are defaults the owner still has to confirm** (05 §5).
+Starting at full level is the default because it keeps the first beat (owner, 2026-12-23). The fade-in setting only applies when there is a song to crossfade from; from silence, a song always starts at full level.
+
+**Continue has no gap** because the player knows the following track in advance. The session tells it with `SetFollower`, and the mixer switches inside the callback, at the exact sample where the first track ends. The screen doesn't have to react in time. The follower's first 2 s are kept in memory like any pad's, **even when its set is no longer the open one**.
 
 ### 3.3 Level
 
@@ -107,15 +110,16 @@ The new song starting at full level, not fading in, keeps its first beat. **This
 
 Library: **`cpal` 0.18.2** (Apache-2.0).
 
-An output is **a device plus a channel pair**, saved by `cpal`'s stable device ID.
+In v1 an output is **a device**, using its first two channels, saved by `cpal`'s stable device ID.
 
-- **Main and preview on different devices:** two streams.
-- **Both on one interface** (main on 1–2, headphones on 3–4): **one** stream with all channels. Two streams would be mixed together by the system.
-- **Main and preview may never be the same pair.** With only one stereo output, Preview is disabled and says "Choose a second output for preview in Settings".
+- **Main and preview are always two different devices**, so two streams. The same device can't be chosen for both.
+- **No preview output chosen means no preview at all:** no button, and P does nothing (owner, 2026-12-23). The second stream isn't opened.
+- **The known machines:** a Mac mini M2 Pro and a Linux machine, each with one stereo USB-C interface. The Mac mini's headphone jack should appear as its own device; L1 checks it.
+- **Later:** channel pairs on one interface (main on 1–2, preview on 3–4). That needs **one** stream with all channels, because the system would mix two together. Nobody has such an interface yet, so v1 leaves it out.
 
 **Rules:**
 1. **Never change the interface's settings.** On macOS, `cpal` switches the hardware to whatever sample rate and channel count the app requests (`set_physical_format`), which would disturb other software in the booth. So always open with the device's **current** configuration and resample ourselves.
-2. **Always open a named device**, never "the system default". A default-output stream follows the system when a cable is pulled, straight to the laptop speakers.
+2. **Always open a named device**, never "the system default". A default-output stream follows the system when a cable is pulled, straight to the computer's own speakers.
 3. **If the device goes away:** pause at the current position, show the banner, keep everything else working. When it returns or another is chosen, the banner offers **Resume**. Sound never restarts on its own.
 4. Keep the computer awake while playing: GPUI has `prevent_idle_sleep`, and `prevent_app_nap` for macOS.
 
@@ -138,10 +142,13 @@ pub enum Command {
     SetGain { gain_db: f32 },
     PreviewStart { track: TrackId, source: PcmRef, gain_db: f32, from: Duration }, PreviewStop,
     SetOutputs { main: Option<OutputId>, preview: Option<OutputId> },
-    SetFades { crossfade: Duration, fade_out: Duration },
+    SetFades { crossfade: Duration, fade_out: Duration, fade_in: bool },
+    SetFollower(Option<Follower>),   // what the playing track continues into
 }
+pub struct Follower { pub track: TrackId, pub source: PcmRef, pub gain_db: f32 }
 pub enum PlayerEvent {
-    Started { track: TrackId }, Ended { track: TrackId, why: EndReason },
+    Started { track: TrackId }, Continued { from: TrackId, to: TrackId },
+    Ended { track: TrackId, why: EndReason },
     PreviewEnded { track: TrackId },
     OutputLost { which: Which, name: String }, OutputReady { which: Which },
     Underrun { which: Which },   // logged and counted, never shown
@@ -205,6 +212,7 @@ If the app dies in between, the next launch finds the track without measurements
       "id": "t7",
       "name": "Opener",
       "color": "rose",
+      "continues": true,
       "source": { "copied": "Audio/Opener.mp3" },
       "sha256": "…",
       "duration_ms": 219480,
@@ -220,6 +228,7 @@ If the app dies in between, the next launch finds the track without measurements
 }
 ```
 
+- **`continues`** means: when this track ends, start the one after it. It is a mark on the track, not a link to a particular song, so it follows the order of the set. Missing means no.
 - **Array order is pad order.** A track without `loudness` still needs preparing.
 - **House level, fades and outputs are not here.** They belong to the computer (brief §4.5).
 - **Saving:** 0.5 s after the last change, to a temp file, then renamed over the old one. A failed save shows a banner and keeps retrying; the set in memory is never dropped.
@@ -242,6 +251,7 @@ pub enum Intent {
     OpenSet(SetId), NewSet, DuplicateSet, RenameSet(String), CopyLinkedIn, OpenFromDisk(PathBuf),
     AddFiles(Vec<PathBuf>), Locate(TrackId, PathBuf), Move(TrackId, usize),
     RenameTrack(TrackId, String), Recolor(TrackId, Color), Remove(TrackId),
+    ToggleContinue(TrackId),
     Player(PlayerEvent), Import(ImportEvent),
 }
 pub fn reduce(state: &mut Session, intent: Intent) -> Vec<Effect>;
@@ -249,14 +259,18 @@ pub fn reduce(state: &mut Session, intent: Intent) -> Vec<Effect>;
 
 These must always hold, and are checked with random sequences of intents as well as by example:
 
-1. `Select`, `MoveSelection`, `Move`, and every set intent produce **no playback effect**.
+1. `Select`, `MoveSelection`, `Move`, and every set intent produce **no playback effect**, apart from the `SetFollower` of rule 9.
 2. Only `PadKey` and `LaunchNext` can produce `Launch`.
 3. Launching the track that is already playing does nothing. So does launching one that isn't ready.
 4. After launching Next, Next is the following ready track, wrapping at the end. After launching any other track, Next is unchanged.
 5. The playing track can't be Next.
 6. Opening another set changes neither the playing track nor the preview.
 7. Launching the previewed track stops its preview. No other launch does.
-8. Removing the playing track from the set doesn't stop it.
+8. Removing the playing track from the set doesn't stop it. It then has nothing to continue into.
+9. **The player's follower is always up to date.** It is the track right after the playing one, in the playing track's own set, if the playing track is marked and the follower is ready. Otherwise it is none. Any intent that changes this produces one `SetFollower`.
+10. `FadeOut` and `Stop` set the follower to none. Pausing and jumping keep it.
+11. When a track continues and the follower was Next, Next moves on as in rule 4. Otherwise Next is unchanged. If the follower was being previewed, the preview stops.
+12. The last track of a set is never marked. An intent that makes a marked track last removes the mark.
 
 ## 7. Keyboard
 
@@ -264,12 +278,12 @@ GPUI reports the **character** on a key, not its position. So keys can't be matc
 
 | Layout | What happens |
 |---|---|
-| QWERTY | As designed |
+| QWERTY (the booth, owner 2026-12-23) | As designed |
 | Cyrillic, Greek, Arabic, Thai… | Letters work. On Linux GPUI falls back to the QWERTY letter in that position; macOS and Windows still need checking |
 | QWERTZ | Y and Z swap places compared with the grid |
 | AZERTY | Q/A and W/Z swap, and **1–6 don't work without Shift** |
 
-Rule for v1: match GPUI's `key`, so the key printed on the pad is always the right one to press. AZERTY digits need a fix only if someone uses that layout.
+Rule for v1: match GPUI's `key`, so the key printed on the pad is always the right one to press. Nobody in the booth uses AZERTY, so its digits stay as they are.
 
 **Held keys:** the brief says they don't repeat, and GPUI's `is_held` covers that on Wayland. **On X11 it is always false**, so holding Return would launch through the whole set. The app keeps its own list of pressed keys, and also ignores a press within 50 ms of the same key's release, because X11 can send repeats as release-and-press pairs.
 
@@ -294,6 +308,7 @@ All pass `deny.toml` as it stands, as do the crates `cpal` and `ebur128` bring i
 
 - **Recording output:** the `Output` trait has a test version that runs the real mixer and keeps the samples. This checks loudness, fades, clicks, silence after stop, and preview never reaching main, on every CI run.
 - **Loudness end to end:** ten generated tracks from −30 to −6 LUFS, played through the recording output, must each measure within ±1 LU of house level, or show the peak note.
+- **Continue:** one sine wave cut into two files, the first marked to continue, must come out as one unbroken wave: no missing, extra or repeated samples.
 - **Clicks:** a sine wave through every action in the §3.2 table must have no sample-to-sample step bigger than the wave's own.
 - **Real hardware** still needs a person: launch time, long runs, unplugging. Each phase in `05` lists what to check by hand.
 

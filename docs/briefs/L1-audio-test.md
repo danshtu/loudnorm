@@ -14,35 +14,36 @@ Read `docs/03-live-technical-design.md` §1, §3 and §10 first.
 
 ```
 live-audio devices                                 # every output, for every backend
-live-audio play --main <id> --preview <id> a.mp3 b.mp3 c.mp3
+live-audio play --main <id> [--preview <id>] a.mp3 b.mp3 c.mp3
 live-audio soak --main <id> --minutes 60 --import <folder>
 ```
 
-- **`play`:** decodes the files with the bundled FFmpeg (`03` §4.1), then: `1`–`9` launches on main with a 2 s crossfade, `p` previews the last one on the second output, space pauses, `s` stops, `q` quits.
+- **`play`:** decodes the files with the bundled FFmpeg (`03` §4.1), then: `1`–`9` launches on main with a 2 s crossfade, `c` marks the playing one to continue into the next file, `p` previews the last one on the second output if there is one, space pauses, `s` stops, `q` quits.
 - **`soak`:** plays for the given time while decoding everything in the folder over and over, and counts dropouts.
 - Audio comes from a decoded file through a reader thread and a ring buffer, as in `03` §3.1 and §3.2. Without that, the timing proves nothing.
 - Every launch logs the time from key press to the moment the sound card plays the first sample (`OutputCallbackInfo::timestamp`).
 
 ## Answer these
 
-1. **Which Linux backend?** Try `pulseaudio`, `pipewire` and ALSA on the target machine. The one to pick lists outputs by the names people know, opens two at once, and doesn't stop the app from starting where a library is missing. In the cloud test, `pulseaudio` failed to open a stream on PulseAudio 16.1 ("Invalid argument"). Check whether it works on PipeWire; if not, find out why.
+1. **Which Linux backend?** Try `pulseaudio`, `pipewire` and ALSA on the target machine. The one to pick lists outputs by the names people know, can open two at once, and doesn't stop the app from starting where a library is missing. In the cloud test, `pulseaudio` failed to open a stream on PulseAudio 16.1 ("Invalid argument"). Check whether it works on PipeWire; if not, find out why.
 2. **Launch time.** Record at least 100 launches: median, 99th percentile and worst. The cloud test had single launches of 0.8–1.0 s. If those show up on real hardware, find the cause.
 3. **Buffer size.** The smallest that survives the soak.
-4. **Unplugging** the main output while it plays: which error arrives, how quickly, and **does the system move the sound to the laptop speakers?** If it does, find how to detect or prevent that.
-5. **One interface, two channel pairs** (main on 1–2, preview on 3–4), if one is available.
+4. **Unplugging** the main output while it plays: which error arrives, how quickly, and **does the system move the sound to the computer's own speakers?** If it does, find how to detect or prevent that.
+5. **Continuing.** Cut one song into two files and play them with `c`. The join must not be audible. In a recording from a virtual output, there must be no missing or extra samples.
 6. **Sample rate.** Set the interface to 44.1 kHz and run the program. The interface must still be at 44.1 kHz afterwards.
 
 ## Gate
 
 - [ ] 99% of launches are under 50 ms on the target machine, and any slower one is explained.
 - [ ] A 60-minute soak has no dropouts while files are being decoded.
-- [ ] Main and preview play together, and nothing of the preview is audible on main.
+- [ ] Two halves of one song, continued, sound like one song.
+- [ ] Main and preview play together, and nothing of the preview reaches main. Virtual outputs are enough for this one (`05` §1): the Linux machine has a single stereo output.
 - [ ] Unplugging doesn't crash the program, and the sound doesn't come out of another device.
 - [ ] The program never changes the interface's sample rate.
 - [ ] `spikes/live-audio/RESULTS.md` has the numbers, machine, distro, sound server and device names, plus the answers above.
 - [ ] The chosen backend is in `docs/decision-log.md`, and `03` §3.4 is updated.
 
-**Then, on a Mac:** the same program and the same six questions. A failure there doesn't block L2, L4 or L5, but it does block L3.
+**Then, on the Mac mini:** the same program and the same six questions, plus one more: with headphones in its jack, does `devices` list them as a separate output, and can they play while the USB-C interface plays something else? That decides whether preview works there without buying anything. A failure there doesn't block L2, L4 or L5, but it does block L3.
 
 ## Not in this phase
 

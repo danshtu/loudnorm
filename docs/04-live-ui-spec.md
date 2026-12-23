@@ -8,7 +8,8 @@ Mockup (private to the owner): https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD
 |---|---|
 | ![Pads](live-mockup/pads.png) **Pads**, the default view | ![List](live-mockup/list.png) **List** |
 | ![Set menu](live-mockup/set-menu.png) **Set menu** | ![Settings](live-mockup/settings.png) **Settings** |
-| ![Preview](live-mockup/preview.png) **Preview running** | ![Missing and measuring](live-mockup/missing-and-measuring.png) **Another set open while a song plays**, with one file missing and one measuring |
+| ![Preview](live-mockup/preview.png) **Preview running**, on a computer with a second output | ![Missing and measuring](live-mockup/missing-and-measuring.png) **Another set open while a song plays**, with one file missing and one measuring. "Talk bed" is marked to continue but can't |
+| ![Song menu](live-mockup/song-menu.png) **Right-click on a song** | |
 
 The song and device names are samples.
 
@@ -21,7 +22,7 @@ Reference size 1280 × 800. Minimum 960 × 640. All sizes in logical pixels.
 | Toolbar | 48 | app name; house level; output picker; settings |
 | Now playing: header | 48, with 10 above | name and status; Pause, Fade out, Stop; elapsed and remaining time |
 | Now playing: waveform | 132, with 12 above | waveform; 26-wide output meter at the right, 18 away |
-| Next | 68 | name and status (236 wide); 40-high waveform; Preview, Launch next |
+| Next | 68 | name and status (324 wide, down to 236 in a window under 1200); 40-high waveform; Preview (only with a second output), Continue, Launch next |
 | Set header | 56 | set name menu, summary; Add files, Pads/List switch |
 | Pads or List | the rest, scrolls | 24 padding at the sides (List 14) |
 
@@ -45,6 +46,8 @@ Reference size 1280 × 800. Minimum 960 × 640. All sizes in logical pixels.
 | `button` | white 7%, hover 12% | |
 | `button.main` | `#F5F5F7`, text `#151517` | **Launch next only** |
 | `selected` | white 16% | chosen segment in a switch |
+| `on` | white 20% | the Continue button while it's on |
+| `link` | `#D5DBE2`, arrow `#151517` | the connector between two songs; `warn` when the following song can't play |
 
 **Loudness:** blue `#547ABA` → grey-blue `#A0B2C4` → amber `#F4B662`, blended by loudness relative to house level.
 
@@ -102,7 +105,16 @@ Long names end in "…". Minus signs are real minus signs (−). Times are `m:ss
 
 - The key sits in the top right corner (24 × 24, radius 6, black 30%). Pads after the 24th show "–".
 - **A click or double-click selects. Nothing else.** There is no hover play button, on purpose.
-- Dragging reorders. Right-click: Rename, Colour, Show in Finder / file manager, Remove.
+- Dragging reorders. Right-click: **Continue into Opener** (with a tick when on; `Nothing follows this song`, disabled, on the last one), then Rename, Colour, Show in Finder / file manager, Remove. The mockup only has the first item. Right-clicking doesn't select the song.
+
+### Connector
+
+Shown after every song marked Continue.
+
+- **Pads:** a pill, 28 × 22, radius 11, centred on the gap between the two pads at half their height, with an arrow and a 2 px edge in `bg.set`. When the following song is on the next row, there are two pills: one at the right end of the row and one at the left start of the next. They sit in the 24 px margin.
+- **List:** a bar, 4 wide, from the bottom of one key to the top of the next.
+- `link` colour, or `warn` when the following song is missing, can't be used, or isn't ready yet.
+- It's a sign, not a button. Clicks go to the pad under it.
 
 ### Now playing
 
@@ -110,6 +122,8 @@ Long names end in "…". Minus signs are real minus signs (−). Times are `m:ss
 |---|---|---|
 | Playing | track name | `Playing · leveled −9.1 dB` |
 | Playing, other set open | track name | `Playing · from Sunday, Dec 27 · leveled −9.1 dB` |
+| Playing or paused, will continue | track name | `Playing · then Reflection (piano) · leveled −6.8 dB` |
+| Playing or paused, marked but can't continue | track name | `Playing · stops after: Closer isn’t ready · leveled +1.0 dB`, in `warn` |
 | Crossfading | new track | `Crossfading from Opener` |
 | Fading out | track name | `Fading out` |
 | Paused | track name | `Paused · leveled −9.1 dB` (wins over crossfading and fading) |
@@ -125,11 +139,14 @@ Long names end in "…". Minus signs are real minus signs (−). Times are `m:ss
 |---|---|
 | Ready | `4:28 · leveled −6.8 dB` |
 | Can't reach house level | `1:04 · plays 2.5 dB low, to avoid clipping`, in `warn` |
-| Being previewed | `Previewing 0:04 · Headphones (built-in)`, in `preview` |
+| Will continue | `4:28 · leveled −6.8 dB · then Reflection (piano)` |
+| Marked but can't continue | `10:00 · leveled +1.0 dB · stops after: Closer isn’t ready`, in `warn` |
+| Being previewed | `Previewing 0:04 · External Headphones`, in `preview` |
 | Another track is being previewed | `Previewing Opener 0:42`, in `preview` |
 | Not ready | `Not ready to play` |
 
-- **Preview** becomes **Stop preview** while one runs.
+- **Continue** (L) switches the mark of the selected song on and off. While on, its background is `on`. Disabled on the last song of the set.
+- **Preview** (P) isn't drawn at all until a preview output is chosen. It becomes **Stop preview** while one runs.
 - During a preview, a plain click on this waveform moves the preview.
 
 ### Set header and menu
@@ -140,16 +157,17 @@ Long names end in "…". Minus signs are real minus signs (−). Times are `m:ss
 
 ### Settings
 
-A 348-wide popover under the settings button, not a separate window.
+A 348-wide popover under the settings button, not a separate window. It is about 640 high, so it scrolls in a small window.
 
 | Setting | Choices | Default |
 |---|---|---|
 | House level, in LUFS | −14, −16, −18, −23 | −18 |
 | Crossfade when launching | Off, 1 s, 2 s, 4 s | 2 s |
+| The new song starts | At full level, Fading in (disabled while the crossfade is Off) | At full level |
 | Fade-out length | 2 s, 3 s, 5 s, 8 s | 3 s |
 | When adding audio to a set | Copy into the set, Leave in place | Copy |
 | Peak ceiling | shown, not editable in v1 | −1.0 dBTP |
-| Preview output | outputs other than main | none until chosen |
+| Preview output | Off, and every output except the main one | Off. Help text: `Hear the next song in headphones first. Needs a second output, such as the headphone jack.` |
 
 The main output is in the toolbar, where it's always visible.
 
@@ -159,8 +177,9 @@ One line above the set, `bg.popover` with a `warn` icon. It never covers the tra
 
 | Event | Text | Button |
 |---|---|---|
-| Output lost | `Scarlett 2i2 USB was disconnected. Playback is paused.` | Choose output |
-| Output is back | `Scarlett 2i2 USB is back.` | Resume |
+| Output lost | `USB-C Audio Interface was disconnected. Playback is paused.` | Choose output |
+| Output is back | `USB-C Audio Interface is back.` | Resume |
+| Preview output lost | `External Headphones was disconnected. Preview is off.` | |
 | Can't save | `Can't save this set: the disk is full.` | Try again |
 | Set from a newer version | `This set was made with a newer Loudnorm Live. You can play it but not change it.` | |
 | Changed elsewhere | `This set was changed on another computer. Both versions were kept.` | Show |
@@ -174,7 +193,7 @@ One line above the set, `bg.popover` with a `warn` icon. It never covers the tra
 - **Keys:** one `on_key_down` on the window's root, not key bindings, so held keys can be filtered (03 §7). Skip it while a text field has focus.
 - After any mouse click, focus returns to the root, so Space and Return always mean the transport. Tab still moves through the buttons, and a button focused that way gets its own Space and Return.
 - **Reuse** `drop_fix.rs`, `complete_x11_drop` and `reduced_motion` from the current app.
-- Accessibility: every control has a name, every pad reads as "Opener, key 2, playing", and no state is shown by colour alone.
+- Accessibility: every control has a name, every pad reads as "Opener, key 2, playing, continues into Bright Morning", and no state is shown by colour alone.
 
 ## 6. Keys
 
@@ -189,5 +208,5 @@ The brief's table (§4.4) is the full list. Platform differences:
 | Settings | ⌘, | Ctrl+, |
 
 - In Pads the arrow keys move by column and row; in List, only up and down. They skip the playing track.
-- **Esc** closes an open menu or settings first. Only when nothing is open does it fade out. **⇧Esc always stops at once**, whatever is open. (In the mockup it closes the menu first; the app must not.)
+- **Esc** closes an open menu or settings first. Only when nothing is open does it fade out. **⇧Esc always stops at once**, whatever is open.
 - Pad keys work with Caps Lock on. They do nothing with Ctrl, ⌘ or ⌥ held.
