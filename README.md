@@ -18,7 +18,7 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 | [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md) | **Loudnorm Live**, the new direction: live launcher, leveler and waveform guide. It replaces the batch app at release. Start here for new work. |
 | [`docs/03-live-technical-design.md`](docs/03-live-technical-design.md) | Live: how it's built, and the measurements behind it. |
 | [`docs/04-live-ui-spec.md`](docs/04-live-ui-spec.md) | Live: layout, colours, texts and keys, with screenshots. |
-| [`docs/05-live-build-plan.md`](docs/05-live-build-plan.md) | Live: Linux setup, phases and gates, open questions. |
+| [`docs/05-live-build-plan.md`](docs/05-live-build-plan.md) | Live: Linux setup, phases and gates. |
 | [`docs/01-rust-build-plan.md`](docs/01-rust-build-plan.md) | Phase 0 result: stack choice, repo layout, core interfaces, per-phase Rust work and gates, open questions. |
 | [`docs/decision-log.md`](docs/decision-log.md) | Every decision not dictated by the spec, with its reason and phase. |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | The handoff §7 acceptance checks, per OS, with their evidence. |

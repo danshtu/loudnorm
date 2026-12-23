@@ -64,16 +64,11 @@ Each phase ends with a gate: checks that must pass before the next one that depe
 
 A small one, so L2, L4 and L5 can start together: the empty `loudnorm-live` crate with the shared types (`TrackId`, `Track`, `Loudness`, `Color`, `SetDocument`, `Command`, `PlayerEvent`, `Intent`, `Effect`), its `deny.toml` entry, and nothing else.
 
-## 5. Questions for the owner
+## 5. Owner's answers
 
-Work can start without these answers. Each has a default that will be used until then.
+No product question is waiting on the owner (§6 lists what a public release still needs). New questions go here, each with a default.
 
-| # | Question | Default | Needed by |
-|---|---|---|---|
-| 1 | What is the app **called** once it replaces the batch app: "Loudnorm Live" or just "Loudnorm"? | "Loudnorm Live". It is also the name of the sets folder in Music, so changing it later means moving people's sets | L4 |
-| 2 | Can the first release go out **without exporting normalized files**? The batch app does that today, and Live gets it in v1.1 | Yes. Exporting is first in line after v1 | L8 |
-
-**Answered on 2026-12-23** (brief §10, decisions 9–11): Live replaces the batch app; a launched song starts at full level, with a setting to fade in; playback stops at the end of a song unless it's marked Continue; one stereo output on both machines, and no preview without a second one; QWERTY.
+**Answered on 2026-12-23** (brief §10, decisions 9–13): the app is called Loudnorm Live; exporting normalized files waits for v1.1; Live replaces the batch app; a launched song starts at full level, with a setting to fade in; playback stops at the end of a song unless it's marked Continue; one stereo output on both machines, and no preview without a second one; QWERTY.
 
 **Not known yet:** which Linux distribution and desktop the development machine runs. L1's report records it.
 

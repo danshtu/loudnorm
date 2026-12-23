@@ -1,12 +1,12 @@
 # Loudnorm Live: product brief (v1.0)
 
-Status: **ready to build from** (2026-12-23). Owner decisions are in §10; the two questions still open, each with a default, are in `05-live-build-plan.md` §5.
+Status: **ready to build from** (2026-12-23). Owner decisions are in §10. No product questions are open.
 
 | Next to read | For |
 |---|---|
 | [`03-live-technical-design.md`](03-live-technical-design.md) | how it's built, with the measurements behind it |
 | [`04-live-ui-spec.md`](04-live-ui-spec.md) | exact layout, colours, texts and keys, with screenshots |
-| [`05-live-build-plan.md`](05-live-build-plan.md) | Linux setup, phases, gates, open questions |
+| [`05-live-build-plan.md`](05-live-build-plan.md) | Linux setup, phases, gates |
 
 Clickable mockup: https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD (private to the owner). This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). **Live replaces the batch app** (owner, 2026-12-23). The engine, settings, log and release work the old app produced are kept (see §8).
 
@@ -173,3 +173,5 @@ The playback engine is the one real unknown, so it is tested first, on real hard
 9. **Live replaces the batch app** (2026-12-23).
 10. **A launched song starts at full level**, with a setting to fade in (2026-12-23, §4.2).
 11. **Playback stops at the end of a song**, unless that song is marked to continue into the one after it (2026-12-23, §4.2a).
+12. **The app is called Loudnorm Live** (2026-12-23).
+13. **Exporting normalized files waits for v1.1** (2026-12-23, §5). The first release has no export.
