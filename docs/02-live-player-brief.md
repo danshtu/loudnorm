@@ -19,7 +19,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 1. **Fader at 0 = house level, for every track.** This is the reason the app exists.
 2. **Nothing interrupts the show.** No modal dialogs while audio plays. Importing and analysis never cause a glitch. A problem shows as a banner, not a popup.
 3. **One action, one predictable result.** Large targets, no hidden modes, and no accidental double-triggers.
-4. **Originals are never touched.** Normalization is a gain applied at playback. Importing copies the file into the set as is (§4.5); nothing else is written unless the user exports.
+4. **Originals are never touched.** Normalization is a gain applied at playback. By default importing copies the file into the set as is (§4.5); nothing else is written unless the user exports.
 5. **Small scope.** If a feature isn't needed to play the next track well, it waits.
 
 ## 3. How normalization works (recommendation)
@@ -52,7 +52,8 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 ### 4.3 Now playing (the waveform)
 - A large waveform of the current track, **coloured by loudness over time**, so quiet and loud sections stand out at a glance. It shows the playhead, elapsed time and remaining time.
 - A smaller waveform of the **selected next track** below it, so the operator can see what's coming.
-- Click the waveform to seek.
+- **⌥-click the waveform to jump** (owner decision). A plain click, double-click or drag does nothing to the song and shows "Hold ⌥ and click to jump". ⌥← and ⌥→ move 5 seconds. A jump has a very short fade, so it doesn't click. On Windows and Linux the key is Ctrl, because many Linux desktops use Alt-drag to move windows.
+- The Next waveform needs no modifier during a preview, since only the headphones hear it.
 
 ### 4.3a Preview (cue) — moved into v1 by the owner
 - The Next row has a **Preview** button (key P) for the selected track. Selecting another track doesn't stop a running preview. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output.
@@ -73,20 +74,24 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
   | Space | Pause / resume |
   | Esc | Fade out |
   | ⇧Esc | Stop now (panic) |
+  | ⌥← ⌥→ | Jump 5 s back or forward |
   | P | Preview selected on the preview output |
 
 ### 4.5 Sets: preparing a service ahead of time
 - **A set is one service.** It holds the tracks, their order and names, the colours, what was lined up as Next, and each track's loudness and waveform, so it opens ready to play with nothing to measure again.
 - **Sets save themselves.** There is no Save button and no "save changes?" question. The app starts with the last set open and nothing playing.
-- **The audio is copied into the set.** Clearing out Downloads can't break a prepared service, and a set can be prepared on one computer and opened on another. The cost is disk space, roughly the size of the original files.
-- **The set's name is the menu.** It lists the sets with track count, length, last edit and any missing files, then New set, Duplicate this set, Rename and Open from disk…. Duplicate is how last week's service becomes this week's. New and Duplicate go straight to naming. The File menu has the same actions (⌘N, ⌘O, ⌘D) plus Show in Finder.
+- **Audio is copied into the set by default** (owner decision), with an app-level setting, **When adding audio to a set: Copy into the set / Leave in place**. It applies to files added from then on and never changes files already in a set. A copied file can't be broken by clearing out Downloads.
+- **Disk space:** on a Mac's own APFS drive, copies and duplicated sets are made as clones, which share storage with the original, so they cost almost nothing until the original is deleted. Copies to or from another drive take full size.
+- **Files left in place are "linked".** The set shows how many it has ("2 linked"), and its menu gains **Copy 2 linked files into this set**, for before it moves to another computer. A linked file that has moved shows as missing; Locate… follows the current setting.
+- **Moving between Macs** happens sometimes, though most services are prepared and run on one Mac. The set travels as one item by AirDrop, USB stick or shared folder. **Open from disk…** on a removable or network drive copies the set to this computer first, so pulling the stick out mid-service can't stop it. If a set with that name is already here, both are kept; nothing is overwritten.
+- **The set's name is the menu.** It lists the sets with track count, length, last edit and any missing files, then New set, Duplicate this set, Rename and Open from disk… (plus copying in linked files, when there are any). Duplicate is how last week's service becomes this week's. New and Duplicate go straight to naming. The File menu has the same actions (⌘N, ⌘O, ⌘D) plus Show in Finder.
 - **Readiness at a glance.** Beside the name: "10 tracks, 39 min · all ready", or in amber what's wrong.
 - **Opening a set never interrupts sound.** The playing track, its waveform and any preview carry on, and the top half says which set the track came from. Pad keys switch to the newly opened set. Its lined-up track comes back too.
 - **On disk:** a folder per set in `~/Music/Loudnorm Live/`, holding a versioned `set.json` and an `Audio/` folder. macOS shows it as one file that opens with a double-click; Windows and Linux see a normal folder. Writes are atomic, as for settings. A set from a newer app version opens read-only rather than being rewritten.
 - **What isn't in a set:** house level, peak ceiling, fades and output devices. They belong to the computer and room, so a set prepared at home plays at the booth's level through the booth's interface.
 
 ### 4.6 Settings
-- One small settings panel: house level, peak ceiling, crossfade length, fade-out length, main output, preview output.
+- One small settings panel: house level, peak ceiling, crossfade length, fade-out length, copy or leave in place, main output, preview output.
 
 ## 5. Next (v1.1, after v1 is used at a real event)
 
@@ -128,7 +133,8 @@ The playback engine is the one real unknown. **Proposed spike:** decode with the
 - Importing 30 files while a track plays causes no audible glitch.
 - Unplugging the output device shows a banner and doesn't crash. Plugging it back in and choosing it again works.
 - Quitting and relaunching restores the set exactly, and so does a crash or force-quit, losing at most the last few seconds of edits.
-- A set prepared on one Mac, copied to another that has none of the original files, opens with every track ready and plays.
+- A set prepared on one Mac, copied to another that has none of the original files, opens with every track ready and plays. The same goes for a set opened from a USB stick that is then removed.
+- No plain click, double-click or drag anywhere in the window moves the position of the playing song.
 - Opening, creating and duplicating sets while a track plays causes no audible glitch.
 - Preview plays only on the preview output; nothing of it reaches the main output.
 
@@ -139,4 +145,6 @@ The playback engine is the one real unknown. **Proposed spike:** decode with the
 3. **Preview on headphones is a v1 feature** (§4.3a).
 4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on.
 5. **Clicks in the pads or list never affect playback** (2026-12-23, §4.2).
-6. **Services can be prepared ahead and reopened** (2026-12-23, §4.5). That the audio is copied into the set is a proposal the owner hasn't confirmed yet.
+6. **Services can be prepared ahead and reopened** (2026-12-23, §4.5), mostly on the same Mac and sometimes on another.
+7. **Audio is copied into the set by default**, with an app-level setting to leave files in place (2026-12-23, §4.5).
+8. **Jumping within the playing song needs ⌥** (2026-12-23, §4.3).
