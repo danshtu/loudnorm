@@ -19,7 +19,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 1. **Fader at 0 = house level, for every track.** This is the reason the app exists.
 2. **Nothing interrupts the show.** No modal dialogs while audio plays. Importing and analysis never cause a glitch. A problem shows as a banner, not a popup.
 3. **One action, one predictable result.** Large targets, no hidden modes, and no accidental double-triggers.
-4. **Originals are never touched.** Normalization is a gain applied at playback. No files are written unless the user exports.
+4. **Originals are never touched.** Normalization is a gain applied at playback. Importing copies the file into the set as is (§4.5); nothing else is written unless the user exports.
 5. **Small scope.** If a feature isn't needed to play the next track well, it waits.
 
 ## 3. How normalization works (recommendation)
@@ -32,10 +32,10 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 ## 4. Version 1 features (must have)
 
 ### 4.1 Import
-- Drag files or a folder onto the window, or use ⌘O. Accept every format the bundled engine decodes: MP3, WAV, AIFF, FLAC, M4A/AAC, OGG, Opus.
+- Drag files or a folder onto the window, or use Add files (⌘I). Accept every format the bundled engine decodes: MP3, WAV, AIFF, FLAC, M4A/AAC, OGG, Opus.
 - Analysis runs in the background. A pad shows its progress and can't be launched until it's ready, which takes a few seconds.
 - Results are cached, so re-importing a known file is instant.
-- Bad file: the pad shows a short reason ("Can't read this file"). If a file was moved or deleted, the pad shows "Missing" with a **Locate…** action.
+- Bad file: the pad shows a short reason ("Can't read this file"). If a set's own copy is gone (a half-synced cloud folder, for example), the pad shows "File missing" with a **Locate…** action.
 
 ### 4.2 The set: pads or list (the launcher)
 - The lower half shows the same set two ways, switched with one control: **Pads** (a launchpad grid) or **List** (rows in running order, each with its waveform, leveling and length). Selection, playback and preview carry over between them.
@@ -75,14 +75,22 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
   | ⇧Esc | Stop now (panic) |
   | P | Preview selected on the preview output |
 
-### 4.5 Set and settings
-- The current set (pads, order, colours) **autosaves** and reopens exactly as it was left.
+### 4.5 Sets: preparing a service ahead of time
+- **A set is one service.** It holds the tracks, their order and names, the colours, what was lined up as Next, and each track's loudness and waveform, so it opens ready to play with nothing to measure again.
+- **Sets save themselves.** There is no Save button and no "save changes?" question. The app starts with the last set open and nothing playing.
+- **The audio is copied into the set.** Clearing out Downloads can't break a prepared service, and a set can be prepared on one computer and opened on another. The cost is disk space, roughly the size of the original files.
+- **The set's name is the menu.** It lists the sets with track count, length, last edit and any missing files, then New set, Duplicate this set, Rename and Open from disk…. Duplicate is how last week's service becomes this week's. New and Duplicate go straight to naming. The File menu has the same actions (⌘N, ⌘O, ⌘D) plus Show in Finder.
+- **Readiness at a glance.** Beside the name: "10 tracks, 39 min · all ready", or in amber what's wrong.
+- **Opening a set never interrupts sound.** The playing track, its waveform and any preview carry on, and the top half says which set the track came from. Pad keys switch to the newly opened set. Its lined-up track comes back too.
+- **On disk:** a folder per set in `~/Music/Loudnorm Live/`, holding a versioned `set.json` and an `Audio/` folder. macOS shows it as one file that opens with a double-click; Windows and Linux see a normal folder. Writes are atomic, as for settings. A set from a newer app version opens read-only rather than being rewritten.
+- **What isn't in a set:** house level, peak ceiling, fades and output devices. They belong to the computer and room, so a set prepared at home plays at the booth's level through the booth's interface.
+
+### 4.6 Settings
 - One small settings panel: house level, peak ceiling, crossfade length, fade-out length, main output, preview output.
 
 ## 5. Next (v1.1, after v1 is used at a real event)
 
 - **Export normalized copies** (the converter): select pads, choose Export, pick a format. The existing pipeline does this.
-- **Named sets** (New / Open / Save, for example "Sunday 10am").
 - **Per-pad trim** (±dB), **start and end points** (skip a silent intro), **loop**.
 - **Layering mode** (several tracks at once, for example a pad or ambience under speech).
 - **Output limiter**, so peaky tracks can reach house level instead of being capped.
@@ -108,7 +116,7 @@ macOS first, and it should feel like a native Mac app: dark (it's used in dark r
 |---|---|---|
 | Bundled, pinned FFmpeg and its launch check (D-22, D-45) | The per-file pipeline becomes an **analysis job**: measure, plus waveform and short-term loudness data, with no encode | **Playback engine:** decode, output device, real-time gain, fades, meter |
 | EBU R128 measurement and gain planning with peak cap (D-27, D-28) | The queue feeds pads instead of export rows | **Pad grid, now-playing and waveform views** (the GPUI views are rewritten) |
-| Settings storage, log, single instance, packaging, release pipeline | Settings: new fields (house level, fades, device). Export settings move under Export | Analysis cache and set autosave |
+| Settings storage, log, single instance, packaging, release pipeline | Settings: new fields (house level, fades, device). Export settings move under Export | Set folders: storage, autosave, audio copying, open and duplicate |
 
 The playback engine is the one real unknown. **Proposed spike:** decode with the bundled FFmpeg to PCM in memory (one decoder for every format) and play through `cpal` (CoreAudio on macOS). It must drive two outputs at once (main and preview), on the same or different devices. It passes if launch-to-sound is under 50 ms, a 1-hour session plays without a dropout while 20 files are imported at the same time, and device switching works.
 
@@ -119,12 +127,16 @@ The playback engine is the one real unknown. **Proposed spike:** decode with the
 - A 5-minute MP3 is playable within 5 s of dropping it.
 - Importing 30 files while a track plays causes no audible glitch.
 - Unplugging the output device shows a banner and doesn't crash. Plugging it back in and choosing it again works.
-- Quitting and relaunching restores the set exactly.
+- Quitting and relaunching restores the set exactly, and so does a crash or force-quit, losing at most the last few seconds of edits.
+- A set prepared on one Mac, copied to another that has none of the original files, opens with every track ready and plays.
+- Opening, creating and duplicating sets while a track plays causes no audible glitch.
 - Preview plays only on the preview output; nothing of it reaches the main output.
 
-## 10. Owner decisions (2026-12-21)
+## 10. Owner decisions
 
 1. **One track at a time** in v1, with a crossfade on launch. Layering stays in §5.
 2. **House level −18 LUFS** by default, changeable in Settings.
 3. **Preview on headphones is a v1 feature** (§4.3a).
 4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on.
+5. **Clicks in the pads or list never affect playback** (2026-12-23, §4.2).
+6. **Services can be prepared ahead and reopened** (2026-12-23, §4.5). That the audio is copied into the set is a proposal the owner hasn't confirmed yet.
