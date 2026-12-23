@@ -1,6 +1,14 @@
-# Loudnorm Live: product brief (draft v0.2)
+# Loudnorm Live: product brief (v1.0)
 
-Status: **draft v0.2: the owner answered the open questions on 2026-12-21 (see §10).** Clickable mockup: https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD (private to the owner). This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). The engine, settings, log and release work it produced are kept (see §8).
+Status: **ready to build from** (2026-12-23). Owner decisions are in §10; the few questions still open, each with a default, are in `05-live-build-plan.md` §5.
+
+| Next to read | For |
+|---|---|
+| [`03-live-technical-design.md`](03-live-technical-design.md) | how it's built, with the measurements behind it |
+| [`04-live-ui-spec.md`](04-live-ui-spec.md) | exact layout, colours, texts and keys, with screenshots |
+| [`05-live-build-plan.md`](05-live-build-plan.md) | Linux setup, phases, gates, open questions |
+
+Clickable mockup: https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD (private to the owner). This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). The engine, settings, log and release work it produced are kept (see §8).
 
 ## 1. The job
 
@@ -8,7 +16,7 @@ At a live event, an operator plays tracks that nobody prepared. Each track has t
 
 So the app is three things, in this order of importance:
 
-1. **A launcher.** A grid of pads, one per track. One click plays it.
+1. **A launcher.** A grid of pads, one per track. One key plays it.
 2. **A leveler.** Every imported track is measured and plays at one house level.
 3. **A visual guide.** A waveform that shows how loud the track gets over time, with a playhead.
 
@@ -24,7 +32,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 
 ## 3. How normalization works (recommendation)
 
-- **On import:** measure each track with the existing EBU R128 pass (integrated loudness and true peak) and build its waveform. A typical song takes a few seconds.
+- **On import:** measure each track (EBU R128 integrated loudness and true peak) and build its waveform, while decoding it. A 5-minute song took 2–4 s in tests. The old app's own measuring pass took 12 s, so it isn't used here (`03` §1).
 - **At playback:** apply the gain `house level − measured loudness` in real time. No new file is written, so it's instant, lossless and reversible. This is how ReplayGain works.
 - **Peak safety:** the gain is capped so the true peak stays under the ceiling (existing decision D-27). A capped track plays a little under house level, and its pad shows a badge such as `−2.1 dB`.
 - **Default house level: −18 LUFS, changeable in Settings** (−14, −16, −18, −23). This is lower than the old app's −14. A live feed goes through a console, so headroom is free there. At −18, very few tracks are peak-capped, so almost every track truly matches. At −14, dynamic tracks hit the ceiling and come out quieter, which is the "push it into plus dB" problem.
@@ -42,7 +50,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - Each pad shows the track name, length, a small waveform, a colour, and a peak-cap badge when one applies.
 - **Mouse clicks in the pads or the list never start, stop or change playback** (owner decision, 2026-12-23). A click or double-click only selects the track as Next. There are no play or preview buttons inside the set.
 - **A track is launched in one of two ways:** press the key shown on its pad, or select it and use **Launch next** (or Return) in the top half.
-- **Pad keys** follow the keyboard's own rows: 1–6, Q–Y, A–H, Z–N, which covers the first 24 pads. They're matched by physical key, so they work on any keyboard layout, and labelled from the active layout. The list shows the same keys. Tracks past the 24th have no key and are launched by selecting them.
+- **Pad keys** follow the keyboard's own rows: 1–6, Q–Y, A–H, Z–N, which covers the first 24 pads. The key printed on the pad is always the one to press. They work on QWERTY and on non-Latin layouts; AZERTY needs Shift for 1–6 (`03` §7). The list shows the same keys. Tracks past the 24th have no key and are launched by selecting them.
 - **Key safety:** the key of the track already playing does nothing, so a double press can't restart or stop it. Held keys don't repeat. Keys of missing or still-measuring tracks do nothing. Keys are off while typing in a text field.
 - Launching the Next track moves Next to the following ready pad. Launching a different track by key leaves Next where the operator put it.
 - **One track plays at a time** (owner decision). Launching a new track fades the current one out (crossfade length is a setting, default 2 s).
@@ -56,7 +64,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - The Next waveform needs no modifier during a preview, since only the headphones hear it.
 
 ### 4.3a Preview (cue) — moved into v1 by the owner
-- The Next row has a **Preview** button (key P) for the selected track. Selecting another track doesn't stop a running preview. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output.
+- The Next row has a **Preview** button (key P) for the selected track. Selecting another track doesn't stop a running preview. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output. With only one output available, Preview is off and says why.
 - The Next waveform shows the preview playhead, so the operator can scrub through a track to find the loud part before launching it.
 - Launching a track that is being previewed stops the preview.
 
@@ -107,7 +115,7 @@ Effects or EQ, tempo sync or beat-matching, quantized clip launching or scenes, 
 
 ## 7. Interface
 
-macOS first, and it should feel like a native Mac app: dark (it's used in dark rooms), SF fonts, standard menus and ⌘ shortcuts, full-screen support. **The clickable mockup is the reference for layout and look**; these are the rules behind it.
+The Mac is the main platform, and it should feel like a native Mac app: dark (it's used in dark rooms), SF fonts, standard menus and ⌘ shortcuts, full-screen support. **`04-live-ui-spec.md` has the exact layout, colours and texts**, taken from the mockup; these are the rules behind it.
 
 - **Top half: the waveform.** The playing track, drawn as a continuous detailed waveform with no box around it. Blue is quiet and amber is loud. The part already played is dimmed, so the bright part is what's still to come. The Next track sits under it on one line, beside Preview and Launch next.
 - **Bottom half: the set**, as pads or a list (§4.2).
@@ -120,10 +128,10 @@ macOS first, and it should feel like a native Mac app: dark (it's used in dark r
 | Keep as is | Change | New |
 |---|---|---|
 | Bundled, pinned FFmpeg and its launch check (D-22, D-45) | The per-file pipeline becomes an **analysis job**: measure, plus waveform and short-term loudness data, with no encode | **Playback engine:** decode, output device, real-time gain, fades, meter |
-| EBU R128 measurement and gain planning with peak cap (D-27, D-28) | The queue feeds pads instead of export rows | **Pad grid, now-playing and waveform views** (the GPUI views are rewritten) |
+| Gain planning with peak cap (D-27, D-28). The measuring itself moves into Rust | The queue feeds pads instead of export rows | **Pad grid, now-playing and waveform views** (the GPUI views are rewritten) |
 | Settings storage, log, single instance, packaging, release pipeline | Settings: new fields (house level, fades, device). Export settings move under Export | Set folders: storage, autosave, audio copying, open and duplicate |
 
-The playback engine is the one real unknown. **Proposed spike:** decode with the bundled FFmpeg to PCM in memory (one decoder for every format) and play through `cpal` (CoreAudio on macOS). It must drive two outputs at once (main and preview), on the same or different devices. It passes if launch-to-sound is under 50 ms, a 1-hour session plays without a dropout while 20 files are imported at the same time, and device switching works.
+The playback engine is the one real unknown, so it is tested first, on real hardware: [`briefs/L1-audio-test.md`](briefs/L1-audio-test.md). An earlier idea, decoding whole tracks into memory, was dropped: an hour of audio needs 1.4 GB. Decoded audio goes to a cache on disk instead (`03` §3.1).
 
 ## 9. Version 1 is done when
 
@@ -143,7 +151,7 @@ The playback engine is the one real unknown. **Proposed spike:** decode with the
 1. **One track at a time** in v1, with a crossfade on launch. Layering stays in §5.
 2. **House level −18 LUFS** by default, changeable in Settings.
 3. **Preview on headphones is a v1 feature** (§4.3a).
-4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on.
+4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on. **Development starts on Linux**, and Mac testing follows (2026-12-23).
 5. **Clicks in the pads or list never affect playback** (2026-12-23, §4.2).
 6. **Services can be prepared ahead and reopened** (2026-12-23, §4.5), mostly on the same Mac and sometimes on another.
 7. **Audio is copied into the set by default**, with an app-level setting to leave files in place (2026-12-23, §4.5).
