@@ -40,7 +40,11 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 ### 4.2 The set: pads or list (the launcher)
 - The lower half shows the same set two ways, switched with one control: **Pads** (a launchpad grid) or **List** (rows in running order, each with its waveform, leveling and length). Selection, playback and preview carry over between them.
 - Each pad shows the track name, length, a small waveform, a colour, and a peak-cap badge when one applies.
-- **Click a pad to make it Next. Double-click it, press its ▶ button (shown on hover), the Launch next button or Return to launch it.** Selecting before launching keeps a stray click from starting a track mid-show. Launching moves Next to the following ready pad, so a running order needs only Return.
+- **Mouse clicks in the pads or the list never start, stop or change playback** (owner decision, 2026-12-23). A click or double-click only selects the track as Next. There are no play or preview buttons inside the set.
+- **A track is launched in one of two ways:** press the key shown on its pad, or select it and use **Launch next** (or Return) in the top half.
+- **Pad keys** follow the keyboard's own rows: 1–6, Q–Y, A–H, Z–N, which covers the first 24 pads. They're matched by physical key, so they work on any keyboard layout, and labelled from the active layout. The list shows the same keys. Tracks past the 24th have no key and are launched by selecting them.
+- **Key safety:** the key of the track already playing does nothing, so a double press can't restart or stop it. Held keys don't repeat. Keys of missing or still-measuring tracks do nothing. Keys are off while typing in a text field.
+- Launching the Next track moves Next to the following ready pad. Launching a different track by key leaves Next where the operator put it.
 - **One track plays at a time** (owner decision). Launching a new track fades the current one out (crossfade length is a setting, default 2 s).
 - The playing pad is clearly lit and shows time remaining.
 - Reorder pads by dragging, and rename, recolour or remove them from the context menu.
@@ -51,7 +55,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 - Click the waveform to seek.
 
 ### 4.3a Preview (cue) — moved into v1 by the owner
-- Each pad has a headphones button, and the Next row has a **Preview** button. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output.
+- The Next row has a **Preview** button (key P) for the selected track. Selecting another track doesn't stop a running preview. Preview plays the track on a **second output** (built-in headphones, or other outputs of the interface), never the main output.
 - The Next waveform shows the preview playhead, so the operator can scrub through a track to find the loud part before launching it.
 - Launching a track that is being previewed stops the preview.
 
@@ -63,6 +67,7 @@ Converting files (exporting normalized copies) is the app's old job. It stays av
 
   | Key | Action |
   |---|---|
+  | 1–6, Q–Y, A–H, Z–N | Launch that pad |
   | ↑ ↓ ← → | Select pad |
   | Return | Launch selected |
   | Space | Pause / resume |
@@ -95,7 +100,7 @@ macOS first, and it should feel like a native Mac app: dark (it's used in dark r
 - **Bottom half: the set**, as pads or a list (§4.2).
 - **Pads are solid colour**, with the track's waveform as a silhouette along the bottom. A playing pad fills from left to right as it plays. The Next pad has a white ring. Empty slots stay faintly visible, so the grid keeps its shape.
 - **Colour means one thing at a time.** Pad colour identifies the track (chosen by the user); blue to amber is loudness; amber text is a warning. No borders around panels, and only one bright button: Launch next.
-- Preview and ▶ on a pad or row appear on hover or keyboard focus, so the set stays readable at a glance.
+- Every pad and row shows its key. Play controls live only in the top half, each labelled with its shortcut. **Pads** is the default view.
 
 ## 8. What this means for the existing code
 
