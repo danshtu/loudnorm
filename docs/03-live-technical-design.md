@@ -123,7 +123,11 @@ In v1 an output is **a device**, using its first two channels, saved by `cpal`'s
 3. **If the device goes away:** pause at the current position, show the banner, keep everything else working. When it returns or another is chosen, the banner offers **Resume**. Sound never restarts on its own.
 4. Keep the computer awake while playing: GPUI has `prevent_idle_sleep`, and `prevent_app_nap` for macOS.
 
-**On macOS** there is only one backend, Core Audio, so nothing has to be chosen.
+**On macOS** there is only one backend, Core Audio, so nothing has to be chosen. Verified in L1 (`spikes/live-audio/RESULTS.md`, MacBook Pro M5 Pro, macOS 27.3, `cpal 0.18.2`):
+- The 3.5 mm headphone jack appears as its own output device (`coreaudio:BuiltInHeadphoneOutputDevice`, "External Headphones") alongside built-in speakers (`coreaudio:BuiltInSpeakerDevice`), and both play simultaneously at different sample rates (48 kHz and 44.1 kHz) with zero bleed into the main callback.
+- Opening a named device at `default_output_config()` preserves a 44.1 kHz hardware sample rate while resampling 48 kHz cache audio in the reader thread.
+- Unplugging the active output delivers `StreamError::DeviceNotAvailable` ("Device disconnected") to the error callback without crashing, and Core Audio does not move the stream to the built-in speakers.
+- Launch-to-DAC latency is 18–20 ms median and under 30 ms worst-case at the default 512-frame buffer (7.7–9.5 ms median at 64–128 frames), with zero >50 ms outliers.
 
 **Linux backend: to be decided when L1's program runs there.** What is known:
 

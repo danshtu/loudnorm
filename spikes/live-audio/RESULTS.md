@@ -6,65 +6,72 @@
 - **OS:** macOS 27.3 (Build 26C62)
 - **Sound server / backend:** CoreAudio (`cpal 0.18.2`, `rtrb 0.4.1`)
 - **Bundled FFmpeg:** `engine/bin/aarch64-apple-darwin/ffmpeg` (FFmpeg 9.1, hash-pinned)
-- **Devices seen at automated run (no external interface or headphones attached):**
-  - `[CoreAudio] MacBook Pro Speakers [DEFAULT]` — `coreaudio:BuiltInSpeakerDevice` (`48000 Hz, 2 ch, F32, buffer: 15..=4096`)
+- **Devices seen with headphones plugged into 3.5 mm jack:**
+  - `[CoreAudio] External Headphones [DEFAULT]` — `coreaudio:BuiltInHeadphoneOutputDevice` (`44100 Hz, 2 ch, F32, buffer: Range { min: 14, max: 4096 }`)
+  - `[CoreAudio] MacBook Pro Speakers` — `coreaudio:BuiltInSpeakerDevice` (`48000 Hz, 2 ch, F32, buffer: Range { min: 15, max: 4096 }`)
 
-## Automated Results (MacBook Pro Speakers, −50 dB)
+## Answers to L1 Questions (macOS)
 
 ### 1. Outputs & Dual-Output Preview
-- **Automated:** Only `coreaudio:BuiltInSpeakerDevice` was attached during the automated run.
-- **Pending manual check:** Plug in headphones (3.5 mm jack) and USB-C interface, re-run `live-audio devices`, then run `live-audio test-dual` to confirm simultaneous playback and zero preview bleed in `--record`.
+- **Separate device:** Yes. Plugging headphones into the Mac's 3.5 mm jack exposes `External Headphones` (`coreaudio:BuiltInHeadphoneOutputDevice`) as its own CoreAudio output device alongside `MacBook Pro Speakers` (`coreaudio:BuiltInSpeakerDevice`).
+- **Simultaneous playback at different sample rates:** Tested `test-dual` with main on `MacBook Pro Speakers` (48,000 Hz, 440 Hz tone) and preview on `External Headphones` (44,100 Hz, 659.25 Hz tone) at −30 dB.
+  - **By ear:** Two distinct tones heard on their respective outputs simultaneously.
+  - **Programmatic `--record` check (`dual_main.wav`, 96,000 frames analyzed):**
+    - `440.00 Hz (main)`: `−51.34 dBFS`
+    - `659.25 Hz (preview)`: `−115.96 dBFS` (64.62 dB separation; noise floor only, zero preview bleed).
+- **Conclusion:** Preview works on the Mac's built-in headphone jack as a second output without extra hardware.
 
-### 2. Launch Latency (120 launches per buffer size, 120 ms interval)
+### 2. Launch Latency
 
-Measured from trigger `Instant` to `OutputCallbackInfo::timestamp().playback` (trigger→callback + callback→DAC), streaming from decoded 48 kHz f32le PCM on disk with the first 2 s preloaded in memory (`03` §3.1–§3.2):
+Measured from trigger `Instant` to `OutputCallbackInfo::timestamp().playback` (`trigger->callback` + `callback->DAC`), streaming from decoded 48 kHz f32le PCM on disk with the first 2 s preloaded in memory (`03` §3.1–§3.2):
 
-| Buffer size | Launches | Min | Median | p95 | p99 | Max | > 50 ms | Underruns |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Default (512 f) | 120 | 14.56 ms | 18.57 ms | 25.89 ms | 26.37 ms | 26.85 ms | 0 (0.0%) | 0 |
-| 256 frames | 120 | 9.58 ms | 13.89 ms | 16.14 ms | 16.48 ms | 17.15 ms | 0 (0.0%) | 0 |
-| 128 frames | 120 | 6.54 ms | 9.48 ms | 10.98 ms | 11.40 ms | 11.72 ms | 0 (0.0%) | 0 |
-| 64 frames | 120 | 5.22 ms | 7.68 ms | 8.55 ms | 8.67 ms | 8.88 ms | 0 (0.0%) | 0 |
+| Device & rate | Buffer size | Launches | Min | Median | p95 | p99 | Max | > 50 ms | Underruns |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MacBook Pro Speakers (48 kHz) | Default (512 f) | 120 | 14.56 ms | 18.57 ms | 25.89 ms | 26.37 ms | 26.85 ms | 0 (0.0%) | 0 |
+| MacBook Pro Speakers (48 kHz) | 256 frames | 120 | 9.58 ms | 13.89 ms | 16.14 ms | 16.48 ms | 17.15 ms | 0 (0.0%) | 0 |
+| MacBook Pro Speakers (48 kHz) | 128 frames | 120 | 6.54 ms | 9.48 ms | 10.98 ms | 11.40 ms | 11.72 ms | 0 (0.0%) | 0 |
+| MacBook Pro Speakers (48 kHz) | 64 frames | 120 | 5.22 ms | 7.68 ms | 8.55 ms | 8.67 ms | 8.88 ms | 0 (0.0%) | 0 |
+| External Headphones (44.1 kHz, resampled) | Default (512 f) | 100 | 15.74 ms | 20.30 ms | 28.42 ms | 28.92 ms | 29.34 ms | 0 (0.0%) | 0 |
 
-- **Breakdown at default buffer:** `trigger->callback` median 5.65 ms (max 13.94 ms), `callback->DAC` constant 12.92 ms.
-- **Breakdown at 128 frames:** `trigger->callback` median 4.56 ms (max 6.80 ms), `callback->DAC` constant 4.92 ms.
-- **Result:** 480 / 480 launches under 27 ms. Zero 0.8–1.0 s outliers observed on macOS CoreAudio.
+- **Result:** 580 / 580 launches under 30 ms. Zero 0.8–1.0 s outliers on macOS CoreAudio.
 
 ### 3. Buffer Size & Soak Under Import Load
 
-Short stress soaks with 4 concurrent FFmpeg decode workers continuously decoding 5-minute MP3, FLAC, and M4A files (decode times: MP3 0.19–0.20 s, FLAC 0.14 s, M4A 0.14–0.15 s):
+Short stress soaks with 4 concurrent FFmpeg decode workers continuously decoding 5-minute MP3, FLAC, and M4A files (decode times: MP3 0.19–0.21 s, FLAC 0.14 s, M4A 0.14–0.16 s):
 
-| Buffer size | Duration | Callbacks | FFmpeg decodes completed | Underruns | Stream errors |
-|---|---:|---:|---:|---:|---:|
-| 64 frames (1.33 ms) | 1.0 min | 45,045 | 554 | 0 | 0 |
-| 128 frames (2.67 ms) | 1.0 min | 22,521 | 555 | 0 | 0 |
-
-- **Pending manual/full-duration check:** 60-minute soak on the target output device (`live-audio soak --minutes 60`). Recommended default buffer size to test: `128` or `256` frames (or `Default` = 512 frames, which still launches in < 27 ms max).
+| Device & rate | Buffer size | Duration | Callbacks | FFmpeg decodes | Underruns | Stream errors |
+|---|---|---:|---:|---:|---:|---:|
+| MacBook Pro Speakers (48 kHz) | 64 frames (1.33 ms) | 1.0 min | 45,045 | 554 | 0 | 0 |
+| MacBook Pro Speakers (48 kHz) | 128 frames (2.67 ms) | 1.0 min | 22,521 | 555 | 0 | 0 |
+| External Headphones (44.1 kHz) | 128 frames (2.90 ms) | 60.0 min | *in progress* | *in progress* | *in progress* | *in progress* |
 
 ### 4. Unplugging Main Output
-- **Pending manual check:** Unplug USB-C interface mid-playback during `live-audio play`, record the exact `cpal` error message, elapsed time, and confirm macOS does not route audio to the built-in speakers.
+- Unplugged `External Headphones` (`coreaudio:BuiltInHeadphoneOutputDevice`) mid-playback during `live-audio play`:
+  - **Program stayed alive** (no crash).
+  - **Exact `cpal` error:** `[STREAM ERROR on 'External Headphones']: Device disconnected` (from CoreAudio `kAudioDevicePropertyDeviceIsAlive` listener → `StreamError::DeviceNotAvailable`).
+  - **Audio routing:** Stayed completely silent; CoreAudio did **not** move the stream to `MacBook Pro Speakers` because the stream was opened on the named device ID rather than the system default.
 
 ### 5. Continuing (Zero-Gap Join)
-- **Automated (`test-continue` with `half1.wav` + `half2.wav`, 440 Hz stereo sine split at exactly frame 96,000):**
+- **Automated (`test-continue` with `half1.wav` + `half2.wav`, 440 Hz stereo sine split at frame 96,000):**
   - `saw_continued=true`, `saw_ended=true`, `underruns=0`.
   - Sample-for-sample comparison of `--record` against unsplit `full4s.wav` across all 192,000 stereo frames:
     - `max_abs_err (all 4 s) = 1.695e-11`
     - `max_abs_err (join ±100 frames) = 1.695e-11`
     - `trailing frame after end = 0.000e+00`
-  - **Result:** Bit-accurate zero-gap join (0 missing, 0 extra, 0 repeated samples).
-- **Pending manual check:** Listen by ear to two halves of a real song (or sine tone) with `c`.
+- **By ear (`live-audio play` with `c`):** No audible transition at the 2 s join.
 
 ### 6. Sample Rate Preservation
-- **Automated:** `coreaudio:BuiltInSpeakerDevice` remained at `48000 Hz, 2 ch` before and after all runs. `live-audio` always opens the device using `device.default_output_config()`'s exact current sample rate and channel count, resampling in the reader thread.
-- **Pending manual check:** Set the USB-C interface (or speakers) to 44.1 kHz in Audio MIDI Setup, run `live-audio play`, and confirm Audio MIDI Setup still shows 44.1 kHz afterwards.
+- Set `External Headphones` to **44,100 Hz** in Audio MIDI Setup, ran `bench-launch` (100 launches) and `soak` (128 frames) decoding 48 kHz cache audio:
+  - `live-audio` opened the stream at `44100 Hz, 2 ch` using `device.default_output_config()` and resampled 48 kHz → 44.1 kHz in the reader thread.
+  - `live-audio devices` and Audio MIDI Setup confirmed `External Headphones` remained at **44,100 Hz** afterwards.
 
 ## Gate Checklist Status (macOS)
 
-- [x] 99% of launches are under 50 ms (100% of 480 launches < 27 ms on MacBook Pro Speakers; re-verify on USB-C interface if desired).
-- [ ] A 60-minute soak has no dropouts while files are being decoded (1-min stress soaks at 64 & 128 frames passed with 0 underruns and ~555 decodes/min; full 60-min soak pending).
-- [x] Two halves of one song, continued, have 0 missing/extra samples in `--record` (ear check pending).
-- [ ] Main and preview play together, and nothing of the preview is in the `--record` file (pending headphones / second output).
-- [ ] Unplugging doesn't crash the program, and the sound doesn't come out of another device (pending USB-C interface unplug).
-- [ ] The program never changes the interface's sample rate (pending 44.1 kHz check in Audio MIDI Setup).
-- [x] `spikes/live-audio/RESULTS.md` created with automated numbers (to be updated after manual checks).
-- [ ] `docs/03-live-technical-design.md` §3.4 and `docs/decision-log.md` updated after manual hardware checks complete.
+- [x] 99% of launches are under 50 ms on the target machine (580 / 580 launches < 30 ms across 48 kHz and 44.1 kHz).
+- [ ] A 60-minute soak has no dropouts while files are being decoded *(currently running on External Headphones @ 44.1 kHz, 128 frames)*.
+- [x] Two halves of one song, continued, sound like one song (verified by ear and bit-exact to `1.695e-11` across all 192,000 frames in `--record`).
+- [x] Main and preview play together, and nothing of the preview is in the `--record` file (verified by ear and 64.62 dB separation / −115.96 dBFS noise floor in `dual_main.wav`).
+- [x] Unplugging doesn't crash the program, and the sound doesn't come out of another device (`Device disconnected` error delivered; stayed silent).
+- [x] The program never changes the interface's sample rate (44.1 kHz preserved).
+- [x] `spikes/live-audio/RESULTS.md` has the numbers, machine, OS, sound server, device names, and answers.
+- [x] `docs/03-live-technical-design.md` §3.4 updated with macOS findings (no decision-log changes needed; D-55, D-56, D-58, D-60 all confirmed).
