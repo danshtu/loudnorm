@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::terminal;
-use decode::{DecodedTrack, decode_to_cache, find_bundled_ffmpeg};
+use decode::{DecodedTrack, decode_to_cache, decode_to_sink, find_bundled_ffmpeg};
 use engine::{CbEventKind, OutputHandle, find_device, list_all_devices};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,9 @@ enum Cmd {
         buffer_frames: Option<u32>,
         #[arg(long, default_value_t = 2)]
         workers: usize,
+        /// Pause between background decodes per worker (ms) to avoid pegging CPU/thermals.
+        #[arg(long, default_value_t = 250)]
+        worker_delay_ms: u64,
     },
 
     /// Automated launch-latency benchmark (100+ launches).
@@ -128,7 +131,8 @@ fn main() -> Result<()> {
             gain_db,
             buffer_frames,
             workers,
-        } => cmd_soak(&main, minutes, &import, gain_db, buffer_frames, workers),
+            worker_delay_ms,
+        } => cmd_soak(&main, minutes, &import, gain_db, buffer_frames, workers, worker_delay_ms),
         Cmd::BenchLaunch {
             main,
             count,
@@ -667,6 +671,7 @@ fn cmd_soak(
     gain_db: f32,
     buffer_frames: Option<u32>,
     workers: usize,
+    worker_delay_ms: u64,
 ) -> Result<()> {
     let ffmpeg = find_bundled_ffmpeg()?;
     let mut files: Vec<PathBuf> = Vec::new();
@@ -717,7 +722,7 @@ fn cmd_soak(
     let decodes_done = Arc::new(AtomicU64::new(0));
     let decode_errors = Arc::new(AtomicU64::new(0));
 
-    // Spawn background FFmpeg decode workers hammering the CPU & disk.
+    // Spawn background FFmpeg decode workers (in-memory sink: zero SSD writes during soak).
     let mut worker_handles = Vec::new();
     for w in 0..workers {
         let stop_c = stop.clone();
@@ -725,12 +730,11 @@ fn cmd_soak(
         let err_c = decode_errors.clone();
         let files_c = files.clone();
         let ffmpeg_c = ffmpeg.clone();
-        let w_cache = cache_dir.join(format!("worker_{w}"));
         worker_handles.push(thread::spawn(move || {
             let mut idx = w % files_c.len();
             while !stop_c.load(Ordering::Relaxed) {
                 let f = &files_c[idx];
-                match decode_to_cache(&ffmpeg_c, f, &w_cache, "tmp_decode") {
+                match decode_to_sink(&ffmpeg_c, f) {
                     Ok(_) => {
                         done_c.fetch_add(1, Ordering::Relaxed);
                     }
@@ -739,8 +743,10 @@ fn cmd_soak(
                     }
                 }
                 idx = (idx + 1) % files_c.len();
+                if worker_delay_ms > 0 && !stop_c.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(worker_delay_ms));
+                }
             }
-            let _ = fs::remove_dir_all(&w_cache);
         }));
     }
 

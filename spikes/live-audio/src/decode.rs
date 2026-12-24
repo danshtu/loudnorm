@@ -211,6 +211,60 @@ pub fn decode_to_cache(
     ))
 }
 
+/// Decode an audio file via bundled FFmpeg and drain all PCM frames through memory without
+/// writing to disk. Used by `soak` background workers to stress CPU/pipe decoding with zero SSD wear.
+pub fn decode_to_sink(ffmpeg: &Path, input: &Path) -> Result<(usize, f64)> {
+    let t0 = Instant::now();
+    let mut child = Command::new(ffmpeg)
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(input)
+        .args([
+            "-map",
+            "0:a:0",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "wav",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn ffmpeg for {}", input.display()))?;
+
+    let mut stdout = child.stdout.take().context("ffmpeg stdout")?;
+    skip_wav_header_to_data(&mut stdout)
+        .with_context(|| format!("parse WAV pipe header for {}", input.display()))?;
+
+    let mut total_bytes: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = stdout.read(&mut buf).context("read ffmpeg stdout")?;
+        if n == 0 {
+            break;
+        }
+        total_bytes += n as u64;
+    }
+
+    let output = child.wait_with_output().context("wait for ffmpeg")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "ffmpeg failed for {} ({}): {}",
+            input.display(),
+            output.status,
+            stderr.trim()
+        );
+    }
+
+    let total_frames = ((total_bytes / 4) as usize) / CACHE_CHANNELS;
+    Ok((total_frames, t0.elapsed().as_secs_f64()))
+}
+
 fn skip_wav_header_to_data<R: Read>(r: &mut R) -> Result<()> {
     let mut riff = [0u8; 12];
     r.read_exact(&mut riff).context("read RIFF header")?;
