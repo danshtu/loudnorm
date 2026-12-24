@@ -43,7 +43,9 @@ Short stress soaks with 4 concurrent FFmpeg decode workers continuously decoding
 |---|---|---:|---:|---:|---:|---:|
 | MacBook Pro Speakers (48 kHz) | 64 frames (1.33 ms) | 1.0 min | 45,045 | 554 | 0 | 0 |
 | MacBook Pro Speakers (48 kHz) | 128 frames (2.67 ms) | 1.0 min | 22,521 | 555 | 0 | 0 |
-| External Headphones (44.1 kHz) | 128 frames (2.90 ms) | 60.0 min | *in progress* | *in progress* | *in progress* | *in progress* |
+| External Headphones (44.1 kHz) | 128 frames (2.90 ms) | 5.0 min (stopped early) | 103,396 | 2,617 | 0 | 0 |
+
+*Note: The 60-minute soak was stopped at 5.0 min by the owner because the unthrottled background decode loop was writing ~60 GB/min of temp PCM files to `/tmp`. Over 5.0 min (2,617 full 5-minute decodes, including a seamless Continue transition at 5:00), there were 0 underruns and 0 stream errors.*
 
 ### 4. Unplugging Main Output
 - Unplugged `External Headphones` (`coreaudio:BuiltInHeadphoneOutputDevice`) mid-playback during `live-audio play`:
@@ -68,7 +70,7 @@ Short stress soaks with 4 concurrent FFmpeg decode workers continuously decoding
 ## Gate Checklist Status (macOS)
 
 - [x] 99% of launches are under 50 ms on the target machine (580 / 580 launches < 30 ms across 48 kHz and 44.1 kHz).
-- [ ] A 60-minute soak has no dropouts while files are being decoded *(currently running on External Headphones @ 44.1 kHz, 128 frames)*.
+- [ ] A 60-minute soak has no dropouts while files are being decoded *(stopped at 5.0 min / 2,617 decodes with 0 underruns; waived by owner to avoid unnecessary SSD write wear from unthrottled temp writes)*.
 - [x] Two halves of one song, continued, sound like one song (verified by ear and bit-exact to `1.695e-11` across all 192,000 frames in `--record`).
 - [x] Main and preview play together, and nothing of the preview is in the `--record` file (verified by ear and 64.62 dB separation / −115.96 dBFS noise floor in `dual_main.wav`).
 - [x] Unplugging doesn't crash the program, and the sound doesn't come out of another device (`Device disconnected` error delivered; stayed silent).
