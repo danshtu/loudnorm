@@ -6,7 +6,7 @@ Status: **ready to build from** (2026-12-23). Owner decisions are in §10. No pr
 |---|---|
 | [`03-live-technical-design.md`](03-live-technical-design.md) | how it's built, with the measurements behind it |
 | [`04-live-ui-spec.md`](04-live-ui-spec.md) | exact layout, colours, texts and keys, with screenshots |
-| [`05-live-build-plan.md`](05-live-build-plan.md) | Linux setup, phases, gates |
+| [`05-live-build-plan.md`](05-live-build-plan.md) | setup, phases, gates |
 
 Clickable mockup: https://claude.ai/artifact/PMmnJag86EXrytzYs77RcD (private to the owner). This replaces the product direction in `00-agent-handoff.md` §2–4. That spec listed playback and waveform display as out of scope (§4.5). **Live replaces the batch app** (owner, 2026-12-23). The engine, settings, log and release work the old app produced are kept (see §8).
 
@@ -165,7 +165,7 @@ The playback engine is the one real unknown, so it is tested first, on real hard
 1. **One track at a time** in v1, with a crossfade on launch. Layering stays in §5.
 2. **House level −18 LUFS** by default, changeable in Settings.
 3. **Preview on headphones is a v1 feature**, but only where there is a second output (2026-12-23, §4.3a).
-4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on. **Development starts on Linux**, and Mac testing follows (2026-12-23).
+4. **Platforms: macOS first.** Windows and Linux builds continue, but they follow macOS: a macOS-only problem can block a milestone, and a Windows or Linux one is fixed afterwards. Existing CI for all three stays on. **Development happens on a Mac**, with Linux checked after (2026-12-24; the day before, the plan was Linux first).
 5. **Clicks in the pads or list never affect playback** (2026-12-23, §4.2).
 6. **Services can be prepared ahead and reopened** (2026-12-23, §4.5), mostly on the same Mac and sometimes on another.
 7. **Audio is copied into the set by default**, with an app-level setting to leave files in place (2026-12-23, §4.5).

@@ -123,7 +123,9 @@ In v1 an output is **a device**, using its first two channels, saved by `cpal`'s
 3. **If the device goes away:** pause at the current position, show the banner, keep everything else working. When it returns or another is chosen, the banner offers **Resume**. Sound never restarts on its own.
 4. Keep the computer awake while playing: GPUI has `prevent_idle_sleep`, and `prevent_app_nap` for macOS.
 
-**Linux backend: to be decided in L1.** What is known:
+**On macOS** there is only one backend, Core Audio, so nothing has to be chosen.
+
+**Linux backend: to be decided when L1's program runs there.** What is known:
 
 | `cpal` backend | Lists outputs by name | Needs at runtime | Status |
 |---|---|---|---|
@@ -274,18 +276,18 @@ These must always hold, and are checked with random sequences of intents as well
 
 ## 7. Keyboard
 
-GPUI reports the **character** on a key, not its position. So keys can't be matched by their place on the keyboard, as the first draft of the brief wanted.
+This was checked in the source of GPUI 0.3.0 (D-52), not by pressing keys. GPUI reports the **character** on a key, not its position. So keys can't be matched by their place on the keyboard, as the first draft of the brief wanted.
 
 | Layout | What happens |
 |---|---|
 | QWERTY (the booth, owner 2026-12-23) | As designed |
-| Cyrillic, Greek, Arabic, Thai… | Letters work. On Linux GPUI falls back to the QWERTY letter in that position; macOS and Windows still need checking |
+| Cyrillic, Greek, Arabic, Thai… | Letters should work: on macOS and Linux, GPUI falls back to a Latin letter. Windows still needs checking |
 | QWERTZ | Y and Z swap places compared with the grid |
 | AZERTY | Q/A and W/Z swap, and **1–6 don't work without Shift** |
 
 Rule for v1: match GPUI's `key`, so the key printed on the pad is always the right one to press. Nobody in the booth uses AZERTY, so its digits stay as they are.
 
-**Held keys:** the brief says they don't repeat, and GPUI's `is_held` covers that on Wayland. **On X11 it is always false**, so holding Return would launch through the whole set. The app keeps its own list of pressed keys, and also ignores a press within 50 ms of the same key's release, because X11 can send repeats as release-and-press pairs.
+**Held keys:** the brief says they don't repeat, and GPUI's `is_held` covers that on macOS, Windows and Wayland. **On X11 it is always false**, so holding Return would launch through the whole set. The app keeps its own list of pressed keys, and also ignores a press within 50 ms of the same key's release, because X11 can send repeats as release-and-press pairs.
 
 ## 8. Reused and new
 
@@ -316,8 +318,8 @@ All pass `deny.toml` as it stands, as do the crates `cpal` and `ebur128` bring i
 
 | Risk | Plan |
 |---|---|
-| `cpal` on Linux: which backend works | L1, first thing |
-| `cpal` on macOS behaves differently | Run the L1 test program on a Mac early. CI can build it; it needs about 15 minutes of someone's time |
+| `cpal` on macOS: never tested yet | L1, first thing |
+| `cpal` on Linux: which backend works | Run the L1 program there before L6 |
 | Slow launches (0.8–1.0 s outliers in the test) | L1 records every launch time, not just the average |
 | GPUI redraw cost for the big waveform | Draw it once into an image, then only move the playhead (04 §5) |
 | Disk full during import | Check free space first; the pad says "Not enough disk space" and playback is unaffected |

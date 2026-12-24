@@ -22,6 +22,8 @@ allow = [
     "CC0-1.0",
     # enum-iterator, via GPUI (D-12 reviewer note).
     "0BSD",
+    # xxhash-rust, via notify 9 -> gpui-component 1.0.
+    "BSL-1.0",
 ]
 
 # Only our own workspace crates get the placeholder licence. Add each new
