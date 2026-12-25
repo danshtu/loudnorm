@@ -298,13 +298,20 @@ impl LiveApp {
         let mut rows_container = div().px(px(24.)).pb(px(24.)).flex().flex_col().gap(px(12.));
 
         for r in 0..rows_count {
-            let mut row = div().relative().w_full().flex().gap(px(12.));
+            let mut row = div()
+                .relative()
+                .w_full()
+                .grid()
+                .grid_cols(GRID_COLUMNS as u16)
+                .gap(px(12.));
             for c in 0..GRID_COLUMNS {
                 let idx = r * GRID_COLUMNS + c;
                 if let Some(st) = tracks.get(idx) {
                     let is_playing_here = playing
                         .as_ref()
                         .is_some_and(|p| p.set_id == open_id && p.track_id == st.track.id);
+                    let is_paused_here =
+                        is_playing_here && playing.as_ref().is_some_and(|p| p.paused);
                     let is_previewing_here = preview
                         .as_ref()
                         .is_some_and(|p| p.set_id == open_id && p.track_id == st.track.id);
@@ -320,6 +327,7 @@ impl LiveApp {
                         idx,
                         st,
                         is_playing_here,
+                        is_paused_here,
                         is_previewing_here,
                         is_next,
                         snap.main_position.as_secs_f64(),
@@ -334,7 +342,7 @@ impl LiveApp {
                     let is_first_empty = idx == tracks.len();
                     row = row.child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .h(px(122.))
                             .rounded(px(10.))
@@ -381,6 +389,7 @@ impl LiveApp {
         idx: usize,
         st: &SessionTrack,
         is_playing: bool,
+        is_paused: bool,
         is_previewing: bool,
         is_next: bool,
         main_pos_secs: f64,
@@ -447,14 +456,25 @@ impl LiveApp {
             TrackStatus::Ready { .. } => {
                 if is_playing {
                     let rem = (dur_secs - main_pos_secs).max(0.0);
-                    (format_remaining(rem), text_primary())
+                    let badge = if is_paused {
+                        "⏸ Paused"
+                    } else {
+                        "▶ Playing"
+                    };
+                    (
+                        format!("{badge} · {}", format_remaining(rem)),
+                        text_primary(),
+                    )
                 } else if is_previewing {
                     (
                         format!("previewing {}", format_time(preview_pos_secs)),
                         preview_accent(),
                     )
                 } else if is_next {
-                    (format!("Next · {}", format_time(dur_secs)), text_primary())
+                    (
+                        format!("Next · {}", format_time(dur_secs)),
+                        rgba(0xFFFFFFDD).into(),
+                    )
                 } else if let Some(low) = capped_low {
                     (
                         format!("{} · {low:.1} dB low", format_time(dur_secs)),
@@ -505,8 +525,14 @@ impl LiveApp {
             .bg(bg_color)
             .overflow_hidden()
             .cursor_pointer()
-            // White ring on Next pad (`04` §4)
-            .when(is_next, |d| d.border_2().border_color(text_primary()))
+            // Playing pad: bright lit outline in its active accent colour so it clearly reads as Playing now
+            .when(is_playing, |d| {
+                d.border_2().border_color(rgb(pal.list_chip))
+            })
+            // Next pad: softer white ring visually distinct from Playing
+            .when(is_next && !is_playing, |d| {
+                d.border_2().border_color(rgba(0xFFFFFF88))
+            })
             .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
                 this.backend.dispatch(Intent::Move(dragged.id.clone(), idx));
@@ -535,7 +561,7 @@ impl LiveApp {
                     cx.notify();
                 }),
             )
-            // Progress / playing / preview fill from left to right
+            // Progress / playing / preview fill from left to right (with crisp playhead edge while playing)
             .when_some(fill_fraction, |d, (frac, col)| {
                 d.child(
                     div()
@@ -544,7 +570,10 @@ impl LiveApp {
                         .bottom_0()
                         .left_0()
                         .w(relative(frac))
-                        .bg(col),
+                        .bg(col)
+                        .when(is_playing, |f| {
+                            f.border_r_2().border_color(rgba(0xFFFFFF99))
+                        }),
                 )
             })
             // Bottom waveform silhouette
@@ -656,7 +685,7 @@ impl LiveApp {
         // Wrapper holds pad + optional Continue connector pills (not clickable, `04` §4)
         div()
             .relative()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .child(pad_card)
             .when(show_right_connector, |d| {
@@ -721,6 +750,7 @@ impl LiveApp {
             .get(&open_id)
             .and_then(|s| s.next.clone());
         let playing = self.backend.session.playing.clone();
+        let snap = self.backend.snapshot();
 
         let mut list = div()
             .px(px(14.))
@@ -750,8 +780,15 @@ impl LiveApp {
             let is_playing = playing
                 .as_ref()
                 .is_some_and(|p| p.set_id == open_id && p.track_id == tid);
+            let is_paused = is_playing && playing.as_ref().is_some_and(|p| p.paused);
             let is_next = next_id.as_ref() == Some(&tid);
             let dur_secs = (st.track.duration_ms.unwrap_or(0) as f64) / 1000.0;
+            let time_col_text = if is_playing {
+                let rem = (dur_secs - snap.main_position.as_secs_f64()).max(0.0);
+                format_remaining(rem)
+            } else {
+                format_time(dur_secs)
+            };
 
             let (leveling_str, leveling_col, gain_db) = match &st.status {
                 TrackStatus::Ready { .. } => {
@@ -808,11 +845,15 @@ impl LiveApp {
                     .px(px(10.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(is_playing, |d| d.bg(rgb(pal.list_row_playing)))
+                    .when(is_playing, |d| {
+                        d.bg(rgb(pal.list_row_playing))
+                            .border_l_4()
+                            .border_color(rgb(pal.list_chip))
+                    })
                     .when(is_next && !is_playing, |d| {
-                        d.bg(rgba(0xFFFFFF12))
+                        d.bg(rgba(0xFFFFFF0E))
                             .border_1()
-                            .border_color(text_primary())
+                            .border_color(rgba(0xFFFFFF66))
                     })
                     .hover(|s| s.bg(rgba(0xFFFFFF0D)))
                     .on_mouse_down(
@@ -871,20 +912,57 @@ impl LiveApp {
                                 )
                             }),
                     )
-                    // Title 24%
+                    // Title 24% (with clear Playing/Paused or Next badge)
                     .child(
                         div()
                             .w(relative(0.24))
                             .pr(px(8.))
-                            .text_size(px(13.))
-                            .font_weight(if is_playing || is_next {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .when(is_playing, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(pal.list_chip))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .flex_shrink_0()
+                                        .child(if is_paused { "⏸" } else { "▶" }),
+                                )
                             })
-                            .text_color(text_primary())
-                            .truncate()
-                            .child(st.track.name.clone()),
+                            .when(is_next && !is_playing, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgba(0xFFFFFF1F))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(text_dim())
+                                        .flex_shrink_0()
+                                        .child("NEXT"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .font_weight(if is_playing || is_next {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(text_primary())
+                                    .truncate()
+                                    .child(st.track.name.clone()),
+                            ),
                     )
                     // Waveform 45%
                     .child(div().w(relative(0.45)).h(px(26.)).pr(px(12.)).when_some(
@@ -917,15 +995,19 @@ impl LiveApp {
                             .truncate()
                             .child(leveling_str),
                     )
-                    // Length 7%
+                    // Length 7% (shows live remaining time when playing)
                     .child(
                         div()
                             .w(relative(0.07))
                             .flex()
                             .justify_end()
                             .text_size(px(12.))
-                            .text_color(text_dim())
-                            .child(format_time(dur_secs)),
+                            .text_color(if is_playing {
+                                text_primary()
+                            } else {
+                                text_dim()
+                            })
+                            .child(time_col_text),
                     ),
             );
         }

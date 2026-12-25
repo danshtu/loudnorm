@@ -21,14 +21,13 @@ pub const MAX_PAD_KEYS: usize = 24;
 
 const DEFAULT_JUMP_SECS: f64 = 5.0;
 
-const COLOR_CYCLE: [Color; 7] = [
-    Color::Rose,
-    Color::Amber,
-    Color::Sage,
-    Color::Teal,
+/// The 5 distinct track colours from `04` §2 (no amber/orange, so neighbours always differ).
+const COLOR_CYCLE: [Color; 5] = [
     Color::Blue,
-    Color::Indigo,
+    Color::Rose,
+    Color::Teal,
     Color::Plum,
+    Color::Grey,
 ];
 
 /// Runtime readiness of a track in memory.
