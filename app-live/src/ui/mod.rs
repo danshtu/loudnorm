@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_live::settings::ViewMode;
@@ -464,89 +465,102 @@ impl LiveApp {
             .map(|d| d.name.clone())
             .unwrap_or_else(|| "No output".into());
 
-        div()
+        TitleBar::new()
             .h(px(48.))
-            .pl(px(if cfg!(target_os = "macos") { 84. } else { 20. }))
-            .pr(px(16.))
-            .flex()
-            .items_center()
-            .justify_between()
+            .bg(bg_top())
+            .border_0()
+            .on_close_window(cx.listener(|this, _, window, _cx| {
+                this.shutdown();
+                window.remove_window();
+            }))
             .child(
                 div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text_primary())
-                    .child("Loudnorm Live"),
-            )
-            .child(
-                div()
+                    .flex_1()
+                    .h_full()
+                    .pr(px(16.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .justify_between()
                     .child(
                         div()
-                            .id("toolbar-house")
-                            .px(px(10.))
-                            .h(px(28.))
-                            .rounded(px(7.))
-                            .bg(button_bg())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(button_hover()))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .text_color(text_dim())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_popover(OpenPopover::Settings);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
-                            .child(house),
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child("Loudnorm Live"),
                     )
                     .child(
                         div()
-                            .id("toolbar-output")
-                            .px(px(10.))
-                            .h(px(28.))
-                            .rounded(px(7.))
-                            .bg(button_bg())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(button_hover()))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_popover(OpenPopover::OutputPicker);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
+                            .gap(px(10.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
+                                    .id("toolbar-house")
+                                    .px(px(10.))
+                                    .h(px(28.))
+                                    .rounded(px(7.))
+                                    .bg(button_bg())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(button_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .text_color(text_dim())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_popover(OpenPopover::Settings);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(house),
+                            )
+                            .child(
+                                div()
+                                    .id("toolbar-output")
+                                    .px(px(10.))
+                                    .h(px(28.))
+                                    .rounded(px(7.))
+                                    .bg(button_bg())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(button_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_popover(OpenPopover::OutputPicker);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(text_primary())
+                                            .child(output_label),
+                                    )
+                                    .child(
+                                        div().text_size(px(11.)).text_color(text_dim()).child("▾"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("toolbar-settings")
+                                    .px(px(10.))
+                                    .h(px(28.))
+                                    .rounded(px(7.))
+                                    .bg(button_bg())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(button_hover()))
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(12.))
                                     .text_color(text_primary())
-                                    .child(output_label),
-                            )
-                            .child(div().text_size(px(11.)).text_color(text_dim()).child("▾")),
-                    )
-                    .child(
-                        div()
-                            .id("toolbar-settings")
-                            .px(px(10.))
-                            .h(px(28.))
-                            .rounded(px(7.))
-                            .bg(button_bg())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(button_hover()))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_popover(OpenPopover::Settings);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
-                            .child("Settings"),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_popover(OpenPopover::Settings);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Settings"),
+                            ),
                     ),
             )
     }
