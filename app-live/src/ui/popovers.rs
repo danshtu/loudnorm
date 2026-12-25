@@ -820,7 +820,11 @@ impl LiveApp {
             None => "Nothing follows this song".into(),
         };
         let can_continue = idx + 1 < total;
+        let can_move_up = idx > 0;
+        let can_move_down = idx + 1 < total;
         let tid_cont = track_id.clone();
+        let tid_up = track_id.clone();
+        let tid_down = track_id.clone();
         let tid_ren = track_id.clone();
         let tid_rem = track_id.clone();
         let tid_col = track_id.clone();
@@ -864,6 +868,50 @@ impl LiveApp {
                     .text_size(px(13.))
                     .text_color(text_primary())
                     .child(continue_label),
+            )
+            .child(
+                div()
+                    .id("ctx-move-earlier")
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .when(can_move_up, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.backend
+                                    .dispatch(Intent::Move(tid_up.clone(), idx.saturating_sub(1)));
+                                this.close_popovers();
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                    })
+                    .when(!can_move_up, |d| d.opacity(0.45))
+                    .text_size(px(13.))
+                    .text_color(text_primary())
+                    .child("Move earlier"),
+            )
+            .child(
+                div()
+                    .id("ctx-move-later")
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .when(can_move_down, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.backend
+                                    .dispatch(Intent::Move(tid_down.clone(), idx + 1));
+                                this.close_popovers();
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                    })
+                    .when(!can_move_down, |d| d.opacity(0.45))
+                    .text_size(px(13.))
+                    .text_color(text_primary())
+                    .child("Move later"),
             )
             .child(self.menu_action_row(
                 "ctx-rename",

@@ -206,7 +206,7 @@ impl LayoutMetrics {
     #[must_use]
     pub fn clamp_song_menu(&self, pos: Point<Pixels>) -> (Pixels, Pixels) {
         let menu_w = 244.0;
-        let menu_h = 230.0;
+        let menu_h = 295.0;
         let x = f32::from(pos.x).clamp(8.0, (self.viewport_w - menu_w - 8.0).max(8.0));
         let y = f32::from(pos.y).clamp(
             self.toolbar_h,

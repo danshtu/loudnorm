@@ -15,9 +15,9 @@ use loudnorm_live::types::{Intent, TrackId, TrackSource};
 
 use crate::keys::pad_key_label;
 use crate::theme::{
-    bg_popover, bg_set, border_subtle, button_bg, button_hover, empty_slot_bg, format_remaining,
-    format_signed_db, format_time, key_chip_bg, link_arrow, link_pill, neon_cyan, preview_accent,
-    segment_selected, tabular_nums, text_dim, text_primary, track_palette, warn,
+    self, bg_popover, bg_set, border_subtle, button_bg, button_hover, empty_slot_bg,
+    format_remaining, format_signed_db, format_time, key_chip_bg, link_arrow, link_pill, neon_cyan,
+    preview_accent, segment_selected, tabular_nums, text_dim, text_primary, track_palette, warn,
 };
 use crate::ui::layout::LayoutMetrics;
 use crate::ui::{LiveApp, OpenPopover};
@@ -33,13 +33,20 @@ struct DragTrack {
 impl Render for DragTrack {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(12.))
-            .py(px(6.))
+            .px(px(14.))
+            .py(px(8.))
             .rounded(px(8.))
             .bg(bg_popover())
+            .border_1()
+            .border_color(neon_cyan())
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(text_primary())
+            .child(div().text_color(neon_cyan()).child("⋮⋮"))
             .child(self.name.clone())
     }
 }
@@ -357,13 +364,29 @@ impl LiveApp {
                     row = row.child(pad);
                 } else {
                     let is_first_empty = idx == tracks.len();
+                    let last_idx = tracks.len().saturating_sub(1);
                     row = row.child(
                         div()
+                            .id(("empty-pad", idx))
                             .w_full()
                             .min_w_0()
                             .h(px(layout.pad_h))
                             .rounded(px(10.))
                             .bg(empty_slot_bg())
+                            .border_1()
+                            .border_color(rgba(0xFFFFFF08))
+                            .drag_over::<DragTrack>(|style, _, _, _| {
+                                style
+                                    .border_2()
+                                    .border_color(neon_cyan())
+                                    .bg(theme::hex_alpha(0x00E5FF, 0.14))
+                            })
+                            .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
+                                this.backend
+                                    .dispatch(Intent::Move(dragged.id.clone(), last_idx));
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
                             .p(px(12.))
                             .flex()
                             .flex_col()
@@ -556,21 +579,25 @@ impl LiveApp {
                 d.border_1().border_color(border_subtle())
             })
             .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .drag_over::<DragTrack>(|style, _, _, _| {
+                style
+                    .border_2()
+                    .border_color(neon_cyan())
+                    .bg(theme::hex_alpha(0x00E5FF, 0.24))
+            })
             .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
                 this.backend.dispatch(Intent::Move(dragged.id.clone(), idx));
                 this.focus_root(window, cx);
                 cx.notify();
             }))
-            // Click ONLY selects as Next — NEVER starts/stops playback (`02` §4.2)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.close_popovers();
-                    this.backend.dispatch(Intent::Select(tid_click.clone()));
-                    this.focus_root(window, cx);
-                    cx.notify();
-                }),
-            )
+            // Click ONLY selects as Next — NEVER starts/stops playback (`02` §4.2).
+            // Using `on_click` (down+up without drag) lets drag-to-reorder start cleanly!
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_popovers();
+                this.backend.dispatch(Intent::Select(tid_click.clone()));
+                this.focus_root(window, cx);
+                cx.notify();
+            }))
             // Right-click opens song context menu WITHOUT selecting (`04` §4)
             .on_mouse_down(
                 MouseButton::Right,
@@ -865,6 +892,10 @@ impl LiveApp {
             let follower_ready = tracks.get(idx + 1).is_some_and(SessionTrack::is_ready);
             let tid_click = tid.clone();
             let tid_rclick = tid.clone();
+            let drag_payload = DragTrack {
+                id: tid.clone(),
+                name: st.track.name.clone(),
+            };
 
             list = list.child(
                 div()
@@ -885,15 +916,24 @@ impl LiveApp {
                             .border_color(rgba(0xFFFFFF66))
                     })
                     .hover(|s| s.bg(rgba(0xFFFFFF0D)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.close_popovers();
-                            this.backend.dispatch(Intent::Select(tid_click.clone()));
-                            this.focus_root(window, cx);
-                            cx.notify();
-                        }),
-                    )
+                    .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<DragTrack>(|style, _, _, _| {
+                        style
+                            .border_t_2()
+                            .border_color(neon_cyan())
+                            .bg(theme::hex_alpha(0x00E5FF, 0.16))
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
+                        this.backend.dispatch(Intent::Move(dragged.id.clone(), idx));
+                        this.focus_root(window, cx);
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_popovers();
+                        this.backend.dispatch(Intent::Select(tid_click.clone()));
+                        this.focus_root(window, cx);
+                        cx.notify();
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -907,13 +947,20 @@ impl LiveApp {
                     )
                     .flex()
                     .items_center()
-                    // Key 5% + vertical Continue connector bar (`04` §4)
+                    // Key 5% (with subtle drag grip + vertical Continue connector bar)
                     .child(
                         div()
                             .relative()
                             .w(relative(0.05))
                             .flex()
                             .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgba(0xFFFFFF33))
+                                    .child("⋮⋮"),
+                            )
                             .child(
                                 div()
                                     .w(px(22.))
