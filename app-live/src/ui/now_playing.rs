@@ -15,11 +15,13 @@ use crate::theme::{
     warn,
 };
 use crate::ui::LiveApp;
+use crate::ui::layout::LayoutMetrics;
 use crate::waveform_img::WaveformStyle;
 
 impl LiveApp {
     pub(crate) fn render_now_playing(
         &mut self,
+        layout: &LayoutMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let snap = self.backend.snapshot();
@@ -79,12 +81,13 @@ impl LiveApp {
                 status_text = parts.join(" · ");
 
                 if let Some(wf) = self.backend.waveforms.get(&p.track_id) {
+                    let (img_w, img_h) = layout.main_wf_img_size();
                     let img = self.wf_cache.get_or_render(
                         &p.track_id,
                         wf,
                         WaveformStyle::Main,
-                        1200,
-                        264,
+                        img_w,
+                        img_h,
                         gain_db,
                         self.backend.settings.house_level_lufs,
                     );
@@ -139,12 +142,13 @@ impl LiveApp {
             0.0
         };
 
-        // Header row (48 px, 10 px above)
+        // Header row (responsive height & spacing)
+        let show_sc = layout.show_transport_shortcuts;
         let header =
             div()
-                .mt(px(10.))
-                .h(px(48.))
-                .px(px(24.))
+                .mt(px(layout.np_header_mt))
+                .h(px(layout.np_header_h))
+                .px(px(layout.side_pad))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -158,7 +162,7 @@ impl LiveApp {
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(21.))
+                                .text_size(px(layout.np_title_size))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_playing {
                                     text_primary()
@@ -181,11 +185,13 @@ impl LiveApp {
                     div()
                         .flex()
                         .items_center()
+                        .flex_shrink_0()
                         .gap(px(8.))
                         .child(self.transport_button(
                             "btn-pause",
                             if is_paused { "Resume" } else { "Pause" },
                             "Space",
+                            show_sc,
                             is_playing,
                             cx.listener(|this, _, window, cx| {
                                 this.backend.dispatch(Intent::PauseResume);
@@ -197,6 +203,7 @@ impl LiveApp {
                             "btn-fade-out",
                             "Fade out",
                             "Esc",
+                            show_sc,
                             is_playing,
                             cx.listener(|this, _, window, cx| {
                                 this.backend.dispatch(Intent::FadeOut);
@@ -208,6 +215,7 @@ impl LiveApp {
                             "btn-stop",
                             "Stop",
                             "⇧Esc",
+                            show_sc,
                             is_playing,
                             cx.listener(|this, _, window, cx| {
                                 this.backend.dispatch(Intent::Stop);
@@ -221,6 +229,7 @@ impl LiveApp {
                     div()
                         .flex()
                         .items_baseline()
+                        .flex_shrink_0()
                         .gap(px(12.))
                         .child(div().text_size(px(12.)).text_color(text_dim()).child(
                             if is_playing {
@@ -231,7 +240,7 @@ impl LiveApp {
                         ))
                         .child(
                             div()
-                                .text_size(px(30.))
+                                .text_size(px(layout.np_rem_size))
                                 .font_weight(FontWeight::LIGHT)
                                 .text_color(if is_playing {
                                     text_primary()
@@ -246,13 +255,13 @@ impl LiveApp {
                         ),
                 );
 
-        // Big 132 px waveform + 26 px output meter (18 px gap)
+        // Responsive waveform + 26 px output meter (18 px gap)
         let wf_bounds_ref = self.main_wf_bounds.clone();
         let wf_area = div()
             .id("main-waveform")
             .relative()
             .flex_1()
-            .h(px(132.))
+            .h(px(layout.np_wf_h))
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -324,13 +333,14 @@ impl LiveApp {
                 .size_full(),
             );
 
-        // Output meter (26 px wide, 18 px away from waveform)
-        let meter = render_output_meter(snap.meter);
+        // Output meter (26 px wide, 18 px away from waveform, scales with waveform height)
+        let meter = render_output_meter(snap.meter, layout.np_wf_h);
 
         let wf_row = div()
-            .mt(px(12.))
-            .px(px(24.))
-            .h(px(132.))
+            .mt(px(layout.np_wf_mt))
+            .mb(px(layout.np_wf_mb))
+            .px(px(layout.side_pad))
+            .h(px(layout.np_wf_h))
             .flex()
             .items_center()
             .gap(px(18.))
@@ -345,6 +355,7 @@ impl LiveApp {
         id: &'static str,
         label: &'static str,
         shortcut: &'static str,
+        show_shortcut: bool,
         enabled: bool,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
@@ -370,16 +381,21 @@ impl LiveApp {
                     .text_color(text_primary())
                     .child(label),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(text_dim())
-                    .child(shortcut),
-            )
+            .when(show_shortcut, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(text_dim())
+                        .child(shortcut),
+                )
+            })
     }
 }
 
-fn render_output_meter(reading: loudnorm_live::player::meter::MeterReading) -> impl IntoElement {
+fn render_output_meter(
+    reading: loudnorm_live::player::meter::MeterReading,
+    height: f32,
+) -> impl IntoElement {
     let norm = |db: f32| -> f32 {
         if !db.is_finite() {
             0.0
@@ -403,10 +419,11 @@ fn render_output_meter(reading: loudnorm_live::player::meter::MeterReading) -> i
     } else {
         "−∞".to_owned()
     };
+    let bar_h = (height - 20.0).max(40.0);
 
     div()
         .w(px(26.))
-        .h(px(132.))
+        .h(px(height))
         .flex()
         .flex_col()
         .items_center()
@@ -414,7 +431,7 @@ fn render_output_meter(reading: loudnorm_live::player::meter::MeterReading) -> i
         .child(
             div()
                 .w(px(20.))
-                .h(px(112.))
+                .h(px(bar_h))
                 .flex()
                 .items_end()
                 .justify_between()

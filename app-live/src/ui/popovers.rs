@@ -12,11 +12,13 @@ use crate::theme::{
     SELECTABLE_COLORS, bg_popover, button_bg, button_hover, format_lufs_int, segment_selected,
     text_dim, text_popover, text_primary, track_palette, warn,
 };
+use crate::ui::layout::LayoutMetrics;
 use crate::ui::{LiveApp, OpenPopover, RenameTarget};
 
 impl LiveApp {
     pub(crate) fn render_popover_layer(
         &mut self,
+        layout: &LayoutMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let Some(pop) = self.open_popover.clone() else {
@@ -24,13 +26,15 @@ impl LiveApp {
         };
 
         let content: AnyElement = match pop {
-            OpenPopover::OutputPicker => self.render_output_picker(cx).into_any_element(),
-            OpenPopover::Settings => self.render_settings_popover(cx).into_any_element(),
-            OpenPopover::SetMenu => self.render_set_menu(cx).into_any_element(),
+            OpenPopover::OutputPicker => self.render_output_picker(layout, cx).into_any_element(),
+            OpenPopover::Settings => self.render_settings_popover(layout, cx).into_any_element(),
+            OpenPopover::SetMenu => self.render_set_menu(layout, cx).into_any_element(),
             OpenPopover::SongMenu { track_id, position } => self
-                .render_song_menu(track_id, position, cx)
+                .render_song_menu(track_id, position, layout, cx)
                 .into_any_element(),
-            OpenPopover::Rename { target } => self.render_rename_bar(target, cx).into_any_element(),
+            OpenPopover::Rename { target } => self
+                .render_rename_bar(target, layout, cx)
+                .into_any_element(),
         };
 
         // Full-window backdrop closes popover on click outside (never starts/stops playback).
@@ -50,14 +54,18 @@ impl LiveApp {
             .into_any_element()
     }
 
-    fn render_output_picker(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_output_picker(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let current_main = self.backend.settings.main_output.clone();
         let devices = self.backend.devices.clone();
 
         let mut menu = div()
             .id("output-picker-popover")
             .absolute()
-            .top(px(46.))
+            .top(px(layout.popover_toolbar_top))
             .right(px(64.))
             .w(px(300.))
             .p(px(10.))
@@ -153,7 +161,11 @@ impl LiveApp {
         )
     }
 
-    fn render_set_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_set_menu(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let open_id = self.backend.session.open_set.clone();
         let summaries = self.backend.set_summaries.clone();
         let linked_count = self
@@ -250,8 +262,8 @@ impl LiveApp {
         div()
             .id("set-menu-popover")
             .absolute()
-            .top(px(320.))
-            .left(px(24.))
+            .top(px(layout.popover_set_menu_top))
+            .left(px(layout.side_pad))
             .w(px(372.))
             .p(px(12.))
             .rounded(px(12.))
@@ -366,7 +378,11 @@ impl LiveApp {
             )
     }
 
-    fn render_settings_popover(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_settings_popover(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let s = self.backend.settings.clone();
         let main_id = s.main_output.clone();
         let preview_candidates: Vec<_> = self
@@ -453,10 +469,10 @@ impl LiveApp {
         div()
             .id("settings-popover")
             .absolute()
-            .top(px(46.))
+            .top(px(layout.popover_toolbar_top))
             .right(px(16.))
             .w(px(348.))
-            .max_h(px(620.))
+            .max_h(px(layout.settings_max_h))
             .overflow_y_scroll()
             .p(px(16.))
             .rounded(px(12.))
@@ -768,6 +784,7 @@ impl LiveApp {
         &mut self,
         track_id: TrackId,
         position: Point<Pixels>,
+        layout: &LayoutMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let open_id = self.backend.session.open_set.clone();
@@ -808,11 +825,13 @@ impl LiveApp {
         let tid_rem = track_id.clone();
         let tid_col = track_id.clone();
 
+        let (menu_x, menu_y) = layout.clamp_song_menu(position);
+
         div()
             .id("song-context-menu")
             .absolute()
-            .left(position.x)
-            .top(position.y)
+            .left(menu_x)
+            .top(menu_y)
             .w(px(236.))
             .p(px(8.))
             .rounded(px(10.))
@@ -940,6 +959,7 @@ impl LiveApp {
     fn render_rename_bar(
         &mut self,
         target: RenameTarget,
+        layout: &LayoutMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let heading = match target {
@@ -952,8 +972,8 @@ impl LiveApp {
         div()
             .id("rename-dialog")
             .absolute()
-            .top(px(120.))
-            .left(px(320.))
+            .top(px(layout.rename_top))
+            .left(px(layout.rename_left))
             .w(px(420.))
             .p(px(16.))
             .rounded(px(12.))

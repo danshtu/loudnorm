@@ -1,5 +1,6 @@
 //! Root GPUI window for Loudnorm Live (`04-live-ui-spec.md`).
 
+mod layout;
 mod next_row;
 mod now_playing;
 mod popovers;
@@ -451,7 +452,11 @@ impl LiveApp {
         }
     }
 
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_toolbar(
+        &mut self,
+        layout: &layout::LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let house = format!(
             "{} LUFS",
             format_lufs_int(self.backend.settings.house_level_lufs)
@@ -466,9 +471,12 @@ impl LiveApp {
             .unwrap_or_else(|| "No output".into());
 
         TitleBar::new()
-            .h(px(48.))
+            .h(px(layout.toolbar_h))
             .bg(bg_top())
             .border_0()
+            .when(layout.is_fullscreen && cfg!(target_os = "macos"), |t| {
+                t.pl(px(layout.side_pad))
+            })
             .on_close_window(cx.listener(|this, _, window, _cx| {
                 this.shutdown();
                 window.remove_window();
@@ -477,7 +485,7 @@ impl LiveApp {
                 div()
                     .flex_1()
                     .h_full()
-                    .pr(px(16.))
+                    .pr(px(layout.side_pad))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -565,7 +573,11 @@ impl LiveApp {
             )
     }
 
-    fn render_banner(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_banner(
+        &mut self,
+        layout: &layout::LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let Some(banner) = self.backend.banner.clone() else {
             return div().into_any_element();
         };
@@ -578,7 +590,7 @@ impl LiveApp {
         let action_kind = banner.action.clone();
 
         div()
-            .px(px(24.))
+            .px(px(layout.side_pad))
             .py(px(8.))
             .bg(bg_popover())
             .border_y_1()
@@ -674,13 +686,27 @@ impl LiveApp {
 }
 
 impl Render for LiveApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let toolbar = self.render_toolbar(cx);
-        let now_playing = self.render_now_playing(cx);
-        let next_row = self.render_next_row(cx);
-        let banner = self.render_banner(cx);
-        let set_area = self.render_set_area(cx);
-        let popover = self.render_popover_layer(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let track_count = self
+            .backend
+            .session
+            .current_set()
+            .map(|s| s.tracks.len())
+            .unwrap_or(0);
+        let layout = layout::LayoutMetrics::compute(
+            window.viewport_size(),
+            window.scale_factor(),
+            window.is_fullscreen(),
+            track_count,
+            self.backend.banner.is_some(),
+        );
+
+        let toolbar = self.render_toolbar(&layout, cx);
+        let now_playing = self.render_now_playing(&layout, cx);
+        let next_row = self.render_next_row(&layout, cx);
+        let banner = self.render_banner(&layout, cx);
+        let set_area = self.render_set_area(&layout, cx);
+        let popover = self.render_popover_layer(&layout, cx);
 
         div()
             .id("live-root")

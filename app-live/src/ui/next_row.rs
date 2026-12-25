@@ -17,10 +17,15 @@ use crate::theme::{
     format_signed_db, format_time, preview_accent, text_dim, text_primary, warn,
 };
 use crate::ui::LiveApp;
+use crate::ui::layout::LayoutMetrics;
 use crate::waveform_img::WaveformStyle;
 
 impl LiveApp {
-    pub(crate) fn render_next_row(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_next_row(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let snap = self.backend.snapshot();
         let has_preview_out = self.backend.session.has_preview_output;
         let preview_state = self.backend.session.preview.clone();
@@ -134,12 +139,13 @@ impl LiveApp {
             }
 
             if let Some(wf) = self.backend.waveforms.get(nid) {
+                let (img_w, img_h) = layout.next_wf_img_size();
                 wf_img = Some(self.wf_cache.get_or_render(
                     nid,
                     wf,
                     WaveformStyle::Compact,
-                    700,
-                    80,
+                    img_w,
+                    img_h,
                     gain_db,
                     self.backend.settings.house_level_lufs,
                 ));
@@ -157,7 +163,7 @@ impl LiveApp {
             .id("next-waveform")
             .relative()
             .flex_1()
-            .h(px(40.))
+            .h(px(layout.next_wf_h))
             .overflow_hidden()
             .when(is_previewing_this, |d| d.cursor_pointer())
             .on_mouse_down(
@@ -207,19 +213,20 @@ impl LiveApp {
             );
 
         let continue_tid = next_track_id.clone();
+        let show_sc = layout.show_next_shortcuts;
 
         div()
-            .h(px(68.))
-            .px(px(24.))
+            .h(px(layout.next_row_h))
+            .px(px(layout.side_pad))
             .border_t_1()
             .border_color(rgba(0xFFFFFF0D))
             .flex()
             .items_center()
             .gap(px(16.))
-            // Left: Next name & status (324 px wide)
+            // Left: Next name & status (responsive 220..324 px)
             .child(
                 div()
-                    .w(px(290.))
+                    .w(px(layout.next_info_w))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -301,7 +308,11 @@ impl LiveApp {
                                             "Preview"
                                         }),
                                 )
-                                .child(div().text_size(px(11.)).text_color(text_dim()).child("P")),
+                                .when(show_sc, |b| {
+                                    b.child(
+                                        div().text_size(px(11.)).text_color(text_dim()).child("P"),
+                                    )
+                                }),
                         )
                     })
                     .child(
@@ -338,7 +349,9 @@ impl LiveApp {
                                     .text_color(text_primary())
                                     .child("Continue"),
                             )
-                            .child(div().text_size(px(11.)).text_color(text_dim()).child("L")),
+                            .when(show_sc, |b| {
+                                b.child(div().text_size(px(11.)).text_color(text_dim()).child("L"))
+                            }),
                     )
                     // The ONE bright button: Launch next (`02` §7, `04` §2)
                     .child(
@@ -368,12 +381,14 @@ impl LiveApp {
                                     .text_color(button_main_text())
                                     .child("Launch next"),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgba(0x15151799))
-                                    .child("↵"),
-                            ),
+                            .when(show_sc, |b| {
+                                b.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgba(0x15151799))
+                                        .child("↵"),
+                                )
+                            }),
                     ),
             )
     }

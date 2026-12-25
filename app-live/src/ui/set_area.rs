@@ -19,6 +19,7 @@ use crate::theme::{
     format_time, key_chip_bg, link_arrow, link_pill, preview_accent, segment_selected, text_dim,
     text_primary, track_palette, warn,
 };
+use crate::ui::layout::LayoutMetrics;
 use crate::ui::{LiveApp, OpenPopover};
 use crate::waveform_img::WaveformStyle;
 
@@ -44,12 +45,16 @@ impl Render for DragTrack {
 }
 
 impl LiveApp {
-    pub(crate) fn render_set_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_set_area(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let view_mode = self.backend.settings.view_mode;
-        let header = self.render_set_header(cx);
+        let header = self.render_set_header(layout, cx);
         let body = match view_mode {
-            ViewMode::Pads => self.render_pads_grid(cx).into_any_element(),
-            ViewMode::List => self.render_list_view(cx).into_any_element(),
+            ViewMode::Pads => self.render_pads_grid(layout, cx).into_any_element(),
+            ViewMode::List => self.render_list_view(layout, cx).into_any_element(),
         };
 
         div()
@@ -69,7 +74,11 @@ impl LiveApp {
             )
     }
 
-    fn render_set_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_set_header(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let open_id = self.backend.session.open_set.clone();
         let (set_name, summary_normal, summary_warn) =
             if let Some(set) = self.backend.session.sets.get(&open_id) {
@@ -129,8 +138,8 @@ impl LiveApp {
         let view_mode = self.backend.settings.view_mode;
 
         div()
-            .h(px(56.))
-            .px(px(24.))
+            .h(px(layout.set_header_h))
+            .px(px(layout.side_pad))
             .flex()
             .items_center()
             .justify_between()
@@ -272,7 +281,11 @@ impl LiveApp {
             )
     }
 
-    fn render_pads_grid(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_pads_grid(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let open_id = self.backend.session.open_set.clone();
         let tracks: Vec<SessionTrack> = self
             .backend
@@ -291,11 +304,14 @@ impl LiveApp {
         let preview = self.backend.session.preview.clone();
         let snap = self.backend.snapshot();
 
-        // At least 18 slots (3 rows of 6) so an empty grid keeps its shape (`04` §1).
-        let total_slots = tracks.len().max(18).div_ceil(GRID_COLUMNS) * GRID_COLUMNS;
-        let rows_count = total_slots / GRID_COLUMNS;
+        let rows_count = layout.pad_rows;
 
-        let mut rows_container = div().px(px(24.)).pb(px(24.)).flex().flex_col().gap(px(12.));
+        let mut rows_container = div()
+            .px(px(layout.side_pad))
+            .pb(px(layout.side_pad))
+            .flex()
+            .flex_col()
+            .gap(px(layout.pad_gap));
 
         for r in 0..rows_count {
             let mut row = div()
@@ -303,7 +319,7 @@ impl LiveApp {
                 .w_full()
                 .grid()
                 .grid_cols(GRID_COLUMNS as u16)
-                .gap(px(12.));
+                .gap(px(layout.pad_gap));
             for c in 0..GRID_COLUMNS {
                 let idx = r * GRID_COLUMNS + c;
                 if let Some(st) = tracks.get(idx) {
@@ -326,6 +342,7 @@ impl LiveApp {
                     let pad = self.render_pad(
                         idx,
                         st,
+                        layout,
                         is_playing_here,
                         is_paused_here,
                         is_previewing_here,
@@ -344,7 +361,7 @@ impl LiveApp {
                         div()
                             .w_full()
                             .min_w_0()
-                            .h(px(122.))
+                            .h(px(layout.pad_h))
                             .rounded(px(10.))
                             .bg(empty_slot_bg())
                             .p(px(12.))
@@ -388,6 +405,7 @@ impl LiveApp {
         &mut self,
         idx: usize,
         st: &SessionTrack,
+        layout: &LayoutMetrics,
         is_playing: bool,
         is_paused: bool,
         is_previewing: bool,
@@ -496,13 +514,14 @@ impl LiveApp {
             TrackStatus::Failed(_) => ("Can’t read this file".into(), warn()),
         };
 
+        let (sil_w, sil_h) = layout.pad_sil_img_size();
         let silhouette = self.backend.waveforms.get(&tid).map(|wf| {
             self.wf_cache.get_or_render(
                 &tid,
                 wf,
                 WaveformStyle::PadSilhouette,
-                220,
-                40,
+                sil_w,
+                sil_h,
                 gain_db,
                 self.backend.settings.house_level_lufs,
             )
@@ -520,7 +539,7 @@ impl LiveApp {
             .id(("pad", idx))
             .relative()
             .w_full()
-            .h(px(122.))
+            .h(px(layout.pad_h))
             .rounded(px(10.))
             .bg(bg_color)
             .overflow_hidden()
@@ -584,7 +603,7 @@ impl LiveApp {
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .h(px(36.))
+                        .h(px(layout.pad_sil_h))
                         .child(
                             canvas(
                                 |_, _, _| {},
@@ -683,6 +702,8 @@ impl LiveApp {
             );
 
         // Wrapper holds pad + optional Continue connector pills (not clickable, `04` §4)
+        let pill_top = (layout.pad_h - 22.0) * 0.5;
+        let pill_offset = -(14.0 + layout.pad_gap * 0.5);
         div()
             .relative()
             .w_full()
@@ -693,8 +714,8 @@ impl LiveApp {
                 d.child(
                     div()
                         .absolute()
-                        .right(px(-20.))
-                        .top(px(50.))
+                        .right(px(pill_offset))
+                        .top(px(pill_top))
                         .w(px(28.))
                         .h(px(22.))
                         .rounded(px(11.))
@@ -715,8 +736,8 @@ impl LiveApp {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(-20.))
-                        .top(px(50.))
+                        .left(px(pill_offset))
+                        .top(px(pill_top))
                         .w(px(28.))
                         .h(px(22.))
                         .rounded(px(11.))
@@ -734,7 +755,11 @@ impl LiveApp {
             })
     }
 
-    fn render_list_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_list_view(
+        &mut self,
+        layout: &LayoutMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let open_id = self.backend.session.open_set.clone();
         let tracks: Vec<SessionTrack> = self
             .backend
@@ -753,8 +778,8 @@ impl LiveApp {
         let snap = self.backend.snapshot();
 
         let mut list = div()
-            .px(px(14.))
-            .pb(px(24.))
+            .px(px(layout.list_side_pad))
+            .pb(px(layout.side_pad))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -841,7 +866,7 @@ impl LiveApp {
                 div()
                     .id(("list-row", idx))
                     .relative()
-                    .h(px(38.))
+                    .h(px(layout.list_row_h))
                     .px(px(10.))
                     .rounded(px(6.))
                     .cursor_pointer()
