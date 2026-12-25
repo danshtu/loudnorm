@@ -309,7 +309,8 @@ async fn cancel_stops_ffmpeg_within_1s_and_leaves_no_cache_files() {
 
     let cache_dir = dir.path().join("cache");
     let cache = Arc::new(PcmCache::open(&cache_dir, DEFAULT_MAX_BYTES).unwrap());
-    let (queue, mut events) = ImportQueue::new(real_engine(), cache.clone(), ImportConfig::default());
+    let (queue, mut events) =
+        ImportQueue::new(real_engine(), cache.clone(), ImportConfig::default());
 
     let track = TrackId("t1".into());
     queue.enqueue(track.clone(), long_mp3);
@@ -341,7 +342,10 @@ async fn cancel_stops_ffmpeg_within_1s_and_leaves_no_cache_files() {
         }
     }
     assert!(saw_terminal);
-    assert!(t0.elapsed() < Duration::from_secs(1), "cancel must finish within 1 s");
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "cancel must finish within 1 s"
+    );
     // No leftover .tmp files in cache.
     for entry in fs::read_dir(&cache_dir).unwrap() {
         let p = entry.unwrap().path();

@@ -137,8 +137,10 @@ impl PcmCache {
     /// Final path for the analysis metadata sidecar of `sha`.
     #[must_use]
     pub fn meta_path(&self, sha: &Sha256) -> PathBuf {
-        self.dir
-            .join(format!("v{CACHE_FORMAT_VERSION}-{}.meta.json", sha.to_hex()))
+        self.dir.join(format!(
+            "v{CACHE_FORMAT_VERSION}-{}.meta.json",
+            sha.to_hex()
+        ))
     }
 
     /// Final path for the waveform sidecar of `sha`.
@@ -277,11 +279,7 @@ impl PcmCache {
         if !self.dir.exists() {
             return Ok(0);
         }
-        let protected = self
-            .protected
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        let protected = self.protected.lock().map(|g| g.clone()).unwrap_or_default();
         let seqs = self
             .access_seq
             .lock()
@@ -363,10 +361,7 @@ impl CacheWriter<'_> {
         {
             return Err(CacheError::DiskFull);
         }
-        let w = self
-            .writer
-            .as_mut()
-            .expect("CacheWriter used after commit");
+        let w = self.writer.as_mut().expect("CacheWriter used after commit");
         w.write_all(bytes).map_err(CacheError::from_io)?;
         self.bytes_written += bytes.len() as u64;
         Ok(())
@@ -407,7 +402,9 @@ impl CacheWriter<'_> {
             self.sha.to_hex(),
             std::process::id()
         ));
-        if let Err(e) = fs::write(&meta_tmp, &meta_bytes).and_then(|()| fs::rename(&meta_tmp, &meta_path)) {
+        if let Err(e) =
+            fs::write(&meta_tmp, &meta_bytes).and_then(|()| fs::rename(&meta_tmp, &meta_path))
+        {
             let _ = fs::remove_file(&meta_tmp);
             let _ = fs::remove_file(&wave_path);
             return Err(CacheError::from_io(e));
@@ -492,7 +489,10 @@ mod tests {
         write_entry(&cache, 3, 100);
 
         assert!(cache.get(&dummy_sha(1)).is_some(), "protected entry kept");
-        assert!(cache.get(&dummy_sha(2)).is_none(), "oldest unprotected evicted");
+        assert!(
+            cache.get(&dummy_sha(2)).is_none(),
+            "oldest unprotected evicted"
+        );
         assert!(cache.get(&dummy_sha(3)).is_some(), "newest entry kept");
         assert!(cache.total_bytes().unwrap() <= 1600);
     }
@@ -517,7 +517,10 @@ mod tests {
             .unwrap()
             .with_simulated_write_limit(100);
         let mut w = cache.begin_write(dummy_sha(9)).unwrap();
-        assert!(matches!(w.write_all(&[0u8; 200]), Err(CacheError::DiskFull)));
+        assert!(matches!(
+            w.write_all(&[0u8; 200]),
+            Err(CacheError::DiskFull)
+        ));
         drop(w);
         assert_eq!(cache.total_bytes().unwrap(), 0);
         let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();

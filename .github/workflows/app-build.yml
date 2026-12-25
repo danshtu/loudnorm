@@ -87,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev libasound2-dev \
             xvfb mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri weston \
             imagemagick fonts-noto-cjk x11-utils
       - name: Engine (fetched and verified against engine.lock.toml)

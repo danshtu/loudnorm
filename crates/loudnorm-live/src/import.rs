@@ -169,7 +169,14 @@ impl ImportQueue {
                 }
             });
 
-            let result = analyze_file(engine.as_ref(), cache.as_ref(), &path, Some(prog_tx), &cancel).await;
+            let result = analyze_file(
+                engine.as_ref(),
+                cache.as_ref(),
+                &path,
+                Some(prog_tx),
+                &cancel,
+            )
+            .await;
             let _ = prog_task.await;
 
             // Release worker slot and notify waiting jobs.

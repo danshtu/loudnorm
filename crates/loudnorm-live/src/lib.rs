@@ -2,8 +2,10 @@
 //! decoded PCM cache, waveforms, playback engine, set storage, and session rules.
 
 pub mod analysis;
+pub mod fake;
 pub mod import;
 pub mod pcm_cache;
+pub mod player;
 pub mod types;
 pub mod waveform;
 
