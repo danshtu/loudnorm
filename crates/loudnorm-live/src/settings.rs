@@ -110,8 +110,14 @@ impl LiveSettings {
 /// Warning returned if loading settings had to recover from corruption or a newer version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsWarning {
-    Corrupt { backup: Option<PathBuf>, detail: String },
-    NewerVersion { version: u32, backup: Option<PathBuf> },
+    Corrupt {
+        backup: Option<PathBuf>,
+        detail: String,
+    },
+    NewerVersion {
+        version: u32,
+        backup: Option<PathBuf>,
+    },
 }
 
 /// Loads settings from `path`, sanitizing them and backing up corrupt or newer-version files.

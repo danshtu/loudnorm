@@ -265,7 +265,7 @@ fn live_settings_round_trip_sanitize_and_backup_corrupt() {
         peak_ceiling_db: 5.0,    // clamped to 0
         crossfade_secs: -2.0,    // clamped to 0
         fade_in_on_launch: true,
-        fade_out_secs: 999.0,    // clamped to 30
+        fade_out_secs: 999.0, // clamped to 30
         copy_audio_into_set: false,
         main_output: Some(OutputId("dev-1".into())),
         preview_output: Some(OutputId("dev-1".into())), // same as main -> cleared!

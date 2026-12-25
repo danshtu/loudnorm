@@ -339,7 +339,17 @@ pub enum Intent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Player(Command),
-    SaveSet,
-    Import { track: TrackId, path: PathBuf },
-    CancelImport { track: TrackId },
+    SaveSet(SetId),
+    CreateSet,
+    DuplicateSet(SetId),
+    CopyLinkedIn(SetId),
+    OpenFromDisk(PathBuf),
+    Import {
+        set: SetId,
+        track: TrackId,
+        path: PathBuf,
+    },
+    CancelImport {
+        track: TrackId,
+    },
 }

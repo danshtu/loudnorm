@@ -580,9 +580,7 @@ pub fn list_sets(root: &Path) -> io::Result<Vec<SetSummary>> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_dir()
-            || path.extension().and_then(|e| e.to_str()) != Some(SET_EXTENSION)
-        {
+        if !path.is_dir() || path.extension().and_then(|e| e.to_str()) != Some(SET_EXTENSION) {
             continue;
         }
         let Ok(loaded) = open_set(&path) else {

@@ -6,6 +6,7 @@ pub mod fake;
 pub mod import;
 pub mod pcm_cache;
 pub mod player;
+pub mod session;
 pub mod set;
 pub mod settings;
 pub mod types;
