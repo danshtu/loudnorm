@@ -1,0 +1,15 @@
+[package]
+name = "loudnorm-live"
+description = "UI-independent playback, import, set storage, and session rules for Loudnorm Live"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
