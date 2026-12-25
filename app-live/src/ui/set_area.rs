@@ -15,9 +15,9 @@ use loudnorm_live::types::{Intent, TrackId, TrackSource};
 
 use crate::keys::pad_key_label;
 use crate::theme::{
-    bg_popover, bg_set, button_bg, button_hover, empty_slot_bg, format_remaining, format_signed_db,
-    format_time, key_chip_bg, link_arrow, link_pill, preview_accent, segment_selected, text_dim,
-    text_primary, track_palette, warn,
+    bg_popover, bg_set, border_subtle, button_bg, button_hover, empty_slot_bg, format_remaining,
+    format_signed_db, format_time, key_chip_bg, link_arrow, link_pill, neon_cyan, preview_accent,
+    segment_selected, tabular_nums, text_dim, text_primary, track_palette, warn,
 };
 use crate::ui::layout::LayoutMetrics;
 use crate::ui::{LiveApp, OpenPopover};
@@ -544,13 +544,16 @@ impl LiveApp {
             .bg(bg_color)
             .overflow_hidden()
             .cursor_pointer()
-            // Playing pad: bright lit outline in its active accent colour so it clearly reads as Playing now
+            // Playing pad: bright lit neon accent outline so it unmistakably reads as Playing now
             .when(is_playing, |d| {
                 d.border_2().border_color(rgb(pal.list_chip))
             })
-            // Next pad: softer white ring visually distinct from Playing
+            // Next pad: crisp neon cyan ring visually distinct from Playing
             .when(is_next && !is_playing, |d| {
-                d.border_2().border_color(rgba(0xFFFFFF88))
+                d.border_2().border_color(neon_cyan())
+            })
+            .when(!is_playing && !is_next, |d| {
+                d.border_1().border_color(border_subtle())
             })
             .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
@@ -671,6 +674,7 @@ impl LiveApp {
                             .gap(px(6.))
                             .child(
                                 div()
+                                    .font_features(tabular_nums())
                                     .text_size(px(12.))
                                     .text_color(second_color)
                                     .truncate()
@@ -1020,12 +1024,13 @@ impl LiveApp {
                             .truncate()
                             .child(leveling_str),
                     )
-                    // Length 7% (shows live remaining time when playing)
+                    // Length 7% (shows live remaining time when playing, tabular numerals)
                     .child(
                         div()
                             .w(relative(0.07))
                             .flex()
                             .justify_end()
+                            .font_features(tabular_nums())
                             .text_size(px(12.))
                             .text_color(if is_playing {
                                 text_primary()

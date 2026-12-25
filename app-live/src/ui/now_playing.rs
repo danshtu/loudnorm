@@ -11,8 +11,8 @@ use loudnorm_live::session::TrackStatus;
 use loudnorm_live::types::{Intent, JumpTo};
 
 use crate::theme::{
-    self, format_remaining, format_signed_db, format_time, played_overlay, text_dim, text_primary,
-    warn,
+    self, bg_scope, border_subtle, format_remaining, format_signed_db, format_time, keycap_bg,
+    neon_cyan, played_overlay, tabular_nums, text_dim, text_primary, warn,
 };
 use crate::ui::LiveApp;
 use crate::ui::layout::LayoutMetrics;
@@ -144,124 +144,138 @@ impl LiveApp {
 
         // Header row (responsive height & spacing)
         let show_sc = layout.show_transport_shortcuts;
-        let header =
-            div()
-                .mt(px(layout.np_header_mt))
-                .h(px(layout.np_header_h))
-                .px(px(layout.side_pad))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(layout.np_title_size))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_playing {
-                                    text_primary()
-                                } else {
-                                    text_dim()
-                                })
-                                .truncate()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(if status_warn { warn() } else { text_dim() })
-                                .truncate()
-                                .child(status_text),
-                        ),
-                )
-                // Transport buttons: Pause/Resume, Fade out, Stop
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .gap(px(8.))
-                        .child(self.transport_button(
-                            "btn-pause",
-                            if is_paused { "Resume" } else { "Pause" },
-                            "Space",
-                            show_sc,
-                            is_playing,
-                            cx.listener(|this, _, window, cx| {
-                                this.backend.dispatch(Intent::PauseResume);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(self.transport_button(
-                            "btn-fade-out",
-                            "Fade out",
-                            "Esc",
-                            show_sc,
-                            is_playing,
-                            cx.listener(|this, _, window, cx| {
-                                this.backend.dispatch(Intent::FadeOut);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(self.transport_button(
-                            "btn-stop",
-                            "Stop",
-                            "⇧Esc",
-                            show_sc,
-                            is_playing,
-                            cx.listener(|this, _, window, cx| {
-                                this.backend.dispatch(Intent::Stop);
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }),
-                        )),
-                )
-                // Elapsed + Remaining time
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .flex_shrink_0()
-                        .gap(px(12.))
-                        .child(div().text_size(px(12.)).text_color(text_dim()).child(
-                            if is_playing {
+        let header = div()
+            .mt(px(layout.np_header_mt))
+            .h(px(layout.np_header_h))
+            .px(px(layout.side_pad))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(layout.np_title_size))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if is_playing {
+                                text_primary()
+                            } else {
+                                text_dim()
+                            })
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(if status_warn { warn() } else { text_dim() })
+                            .truncate()
+                            .child(status_text),
+                    ),
+            )
+            // Transport buttons: Pause/Resume, Fade out, Stop
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap(px(8.))
+                    .child(self.transport_button(
+                        "btn-pause",
+                        if is_paused { "Resume" } else { "Pause" },
+                        "Space",
+                        show_sc,
+                        is_playing,
+                        cx.listener(|this, _, window, cx| {
+                            this.backend.dispatch(Intent::PauseResume);
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.transport_button(
+                        "btn-fade-out",
+                        "Fade out",
+                        "Esc",
+                        show_sc,
+                        is_playing,
+                        cx.listener(|this, _, window, cx| {
+                            this.backend.dispatch(Intent::FadeOut);
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.transport_button(
+                        "btn-stop",
+                        "Stop",
+                        "⇧Esc",
+                        show_sc,
+                        is_playing,
+                        cx.listener(|this, _, window, cx| {
+                            this.backend.dispatch(Intent::Stop);
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            // Elapsed + Remaining time: tabular figures + fixed widths so transport buttons NEVER shift!
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .flex_shrink_0()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(54.))
+                            .flex()
+                            .justify_end()
+                            .font_features(tabular_nums())
+                            .text_size(px(12.))
+                            .text_color(text_dim())
+                            .child(if is_playing {
                                 format_time(elapsed_secs)
                             } else {
                                 "0:00".into()
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(layout.np_rem_size))
-                                .font_weight(FontWeight::LIGHT)
-                                .text_color(if is_playing {
-                                    text_primary()
-                                } else {
-                                    text_dim()
-                                })
-                                .child(if is_playing {
-                                    format_remaining(remaining_secs)
-                                } else {
-                                    "−0:00".into()
-                                }),
-                        ),
-                );
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(if remaining_secs >= 3600.0 { 138. } else { 112. }))
+                            .flex()
+                            .justify_end()
+                            .font_features(tabular_nums())
+                            .text_size(px(layout.np_rem_size))
+                            .font_weight(FontWeight::LIGHT)
+                            .text_color(if is_playing {
+                                text_primary()
+                            } else {
+                                text_dim()
+                            })
+                            .child(if is_playing {
+                                format_remaining(remaining_secs)
+                            } else {
+                                "−0:00".into()
+                            }),
+                    ),
+            );
 
-        // Responsive waveform + 26 px output meter (18 px gap)
+        // Responsive waveform scope + 28 px neon output meter (16 px gap)
         let wf_bounds_ref = self.main_wf_bounds.clone();
         let wf_area = div()
             .id("main-waveform")
             .relative()
             .flex_1()
             .h(px(layout.np_wf_h))
+            .rounded(px(10.))
+            .bg(bg_scope())
+            .border_1()
+            .border_color(border_subtle())
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -299,6 +313,14 @@ impl LiveApp {
                         *wf_bounds_ref.borrow_mut() = Some(bounds);
                     },
                     move |bounds, (), window, _| {
+                        // Subtle pro-audio center zero-line
+                        let mid = bounds.origin.y + bounds.size.height * 0.5;
+                        let center_line = Bounds::new(
+                            point(bounds.origin.x, mid),
+                            size(bounds.size.width, px(1.)),
+                        );
+                        window.paint_quad(fill(center_line, rgba(0xFFFFFF10)));
+
                         if let Some(ref img) = wf_img {
                             let _ = window.paint_image(
                                 bounds,
@@ -308,20 +330,18 @@ impl LiveApp {
                                 0,
                                 false,
                             );
-                        } else {
-                            // Subtle center line when idle.
-                            let mid = bounds.origin.y + bounds.size.height * 0.5;
-                            let line = Bounds::new(
-                                point(bounds.origin.x, mid),
-                                size(bounds.size.width, px(1.)),
-                            );
-                            window.paint_quad(fill(line, rgba(0xFFFFFF14)));
                         }
                         if is_playing && progress > 0.0 {
                             let played_w = bounds.size.width * progress;
                             let dim_rect =
                                 Bounds::new(bounds.origin, size(played_w, bounds.size.height));
                             window.paint_quad(fill(dim_rect, played_overlay()));
+                            // Neon cyan playhead glow + crisp white core
+                            let glow = Bounds::new(
+                                point(bounds.origin.x + played_w - px(3.), bounds.origin.y),
+                                size(px(8.), bounds.size.height),
+                            );
+                            window.paint_quad(fill(glow, theme::hex_alpha(0x00E5FF, 0.28)));
                             let head = Bounds::new(
                                 point(bounds.origin.x + played_w, bounds.origin.y),
                                 size(px(2.), bounds.size.height),
@@ -365,15 +385,17 @@ impl LiveApp {
             .h(px(32.))
             .rounded(px(8.))
             .bg(theme::button_bg())
+            .border_1()
+            .border_color(border_subtle())
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.bg(theme::button_hover()))
+                    .hover(|s| s.bg(theme::button_hover()).border_color(rgba(0x00E5FF55)))
                     .on_click(on_click)
             })
-            .when(!enabled, |d| d.opacity(0.4))
+            .when(!enabled, |d| d.opacity(0.38))
             .child(
                 div()
                     .text_size(px(13.))
@@ -384,7 +406,11 @@ impl LiveApp {
             .when(show_shortcut, |d| {
                 d.child(
                     div()
-                        .text_size(px(11.))
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(keycap_bg())
+                        .text_size(px(10.))
                         .text_color(text_dim())
                         .child(shortcut),
                 )
@@ -405,11 +431,11 @@ fn render_output_meter(
     };
     let bar_color = |db: f32| -> Hsla {
         if db > -3.0 {
-            rgb(0xFF6961).into()
+            rgb(0xFF3D71).into()
         } else if db > -14.0 {
-            rgb(0xF4B662).into()
+            rgb(0xFFB800).into()
         } else {
-            rgb(0x547ABA).into()
+            neon_cyan()
         }
     };
     let lh = norm(reading.peak_left_db);
@@ -422,7 +448,7 @@ fn render_output_meter(
     let bar_h = (height - 20.0).max(40.0);
 
     div()
-        .w(px(26.))
+        .w(px(30.))
         .h(px(height))
         .flex()
         .flex_col()
@@ -430,7 +456,7 @@ fn render_output_meter(
         .justify_between()
         .child(
             div()
-                .w(px(20.))
+                .w(px(22.))
                 .h(px(bar_h))
                 .flex()
                 .items_end()
@@ -438,10 +464,12 @@ fn render_output_meter(
                 .gap(px(4.))
                 .child(
                     div()
-                        .w(px(8.))
+                        .w(px(9.))
                         .h_full()
-                        .rounded(px(3.))
-                        .bg(rgba(0xFFFFFF12))
+                        .rounded(px(4.))
+                        .bg(bg_scope())
+                        .border_1()
+                        .border_color(border_subtle())
                         .flex()
                         .items_end()
                         .overflow_hidden()
@@ -454,10 +482,12 @@ fn render_output_meter(
                 )
                 .child(
                     div()
-                        .w(px(8.))
+                        .w(px(9.))
                         .h_full()
-                        .rounded(px(3.))
-                        .bg(rgba(0xFFFFFF12))
+                        .rounded(px(4.))
+                        .bg(bg_scope())
+                        .border_1()
+                        .border_color(border_subtle())
                         .flex()
                         .items_end()
                         .overflow_hidden()
@@ -471,6 +501,10 @@ fn render_output_meter(
         )
         .child(
             div()
+                .w(px(30.))
+                .flex()
+                .justify_center()
+                .font_features(tabular_nums())
                 .text_size(px(11.))
                 .text_color(text_dim())
                 .child(lufs_str),

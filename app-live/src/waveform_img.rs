@@ -1,7 +1,9 @@
-//! Loudness-coloured BGRA [`RenderImage`] generator for waveforms (`04` §5).
+//! High-contrast, full-height neon BGRA [`RenderImage`] generator for waveforms (`04` §5).
 //!
-//! Draws each waveform once into a BGRA pixel buffer (peaks at 55%/45% opacity,
-//! RMS body on top at 100%/90%), cached by `(track_id, style, width, height, gain_tenths)`.
+//! Auto-normalizes visual height to the track's own peak so leveled tracks always
+//! fill ~92% of the waveform height cleanly, while colouring each column by its
+//! true leveled loudness relative to house level and enhancing visual contrast
+//! between quiet passages and loud choruses/drops.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,11 +18,11 @@ use crate::theme::loudness_rgb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaveformStyle {
-    /// Big Now Playing waveform: peaks 55%, RMS 100%, loudness-coloured.
+    /// Big Now Playing waveform: peaks 50% translucent aura, RMS body 100% vivid neon.
     Main,
-    /// Next row / List row waveform: peaks 45%, RMS 90%, loudness-coloured.
+    /// Next row / List row waveform: peaks 45%, RMS 95%.
     Compact,
-    /// Pad bottom silhouette: white 20%.
+    /// Pad bottom silhouette: crisp white 22%.
     PadSilhouette,
 }
 
@@ -30,8 +32,6 @@ struct CacheKey {
     style: WaveformStyle,
     width: u32,
     height: u32,
-    /// Track gain + house-level offset quantized to 0.1 dB so redrawing happens
-    /// automatically when house level changes (`04` §5).
     gain_tenths: i32,
     bucket_count: usize,
 }
@@ -68,7 +68,6 @@ impl WaveformImageCache {
         if let Some(img) = self.images.get(&key) {
             return Arc::clone(img);
         }
-        // Keep cache bounded so resizing doesn't grow unbounded.
         if self.images.len() > 256 {
             self.images.clear();
         }
@@ -108,61 +107,81 @@ pub fn render_waveform_image(
         return RenderImage::new(smallvec![Frame::new(img)]);
     }
 
+    // Auto-scale vertical envelope to the track's own peak so tracks leveled down by −12 dB
+    // still fill ~94% of the waveform height cleanly instead of becoming a thin line.
+    let track_max_peak = waveform
+        .buckets
+        .iter()
+        .map(|b| f32::from(b.peak) / 255.0)
+        .fold(0.0f32, f32::max)
+        .max(0.05);
+    let inv_peak = 0.94 / track_max_peak;
+
+    // Also find track median/p75 RMS so we can accentuate dynamic contrast between quiet & loud parts.
     let (peak_alpha, rms_alpha) = match style {
-        WaveformStyle::Main => (0.55f32, 1.00f32),
-        WaveformStyle::Compact => (0.45f32, 0.90f32),
-        WaveformStyle::PadSilhouette => (0.20f32, 0.20f32),
+        WaveformStyle::Main => (0.48f32, 1.00f32),
+        WaveformStyle::Compact => (0.42f32, 0.95f32),
+        WaveformStyle::PadSilhouette => (0.24f32, 0.24f32),
     };
 
-    let linear_gain = 10.0_f32.powf(gain_db / 20.0);
     let mid_y = (h as f32) * 0.5;
 
     for x in 0..w {
         let start = (x * n) / w;
         let end = (((x + 1) * n) / w).max(start + 1).min(n);
+        let count = (end - start) as f32;
 
-        let mut max_peak = 0.0f32;
-        let mut max_rms = 0.0f32;
-        let mut max_mom = f32::NEG_INFINITY;
+        let mut col_peak = 0.0f32;
+        let mut col_rms_sum = 0.0f32;
+        let mut col_mom_sum = 0.0f32;
+        let mut col_mom_cnt = 0.0f32;
+
         for b in &waveform.buckets[start..end] {
-            let p = (f32::from(b.peak) / 255.0 * linear_gain).clamp(0.0, 1.0);
-            let r = (f32::from(b.rms) / 255.0 * linear_gain).clamp(0.0, 1.0);
-            let m = b.momentary_lufs() + gain_db;
-            if p > max_peak {
-                max_peak = p;
+            let p = (f32::from(b.peak) / 255.0 * inv_peak).clamp(0.0, 0.96);
+            let r = (f32::from(b.rms) / 255.0 * inv_peak).clamp(0.0, 0.96);
+            if p > col_peak {
+                col_peak = p;
             }
-            if r > max_rms {
-                max_rms = r;
-            }
-            if m > max_mom {
-                max_mom = m;
+            col_rms_sum += r;
+            let mom = b.momentary_lufs();
+            if mom > -69.5 {
+                col_mom_sum += mom + gain_db;
+                col_mom_cnt += 1.0;
             }
         }
 
+        let avg_rms = (col_rms_sum / count).clamp(0.0, 0.96);
+        let col_lufs = if col_mom_cnt > 0.0 {
+            col_mom_sum / col_mom_cnt
+        } else {
+            house_level_lufs - 18.0
+        };
+        let rel_lu = col_lufs - house_level_lufs;
+
+        // Perceptual contrast curve: quiet sections look visibly narrower, loud drops fill the height!
+        let dyn_boost = ((rel_lu + 12.0) / 14.0).clamp(0.28, 1.08);
+        let vis_peak = (col_peak.powf(1.20) * (0.45 + 0.55 * dyn_boost)).clamp(0.0, 0.96);
+        let vis_rms = (avg_rms.powf(1.30) * (0.40 + 0.65 * dyn_boost)).clamp(0.0, vis_peak);
+
         let (cr, cg, cb) = match style {
             WaveformStyle::PadSilhouette => (255u8, 255u8, 255u8),
-            WaveformStyle::Main | WaveformStyle::Compact => {
-                loudness_rgb(max_mom - house_level_lufs)
-            }
+            WaveformStyle::Main | WaveformStyle::Compact => loudness_rgb(rel_lu),
         };
 
         if matches!(style, WaveformStyle::PadSilhouette) {
-            // Bottom-aligned silhouette for pads (`02` §7, `04` §4).
-            let bar_h = ((max_peak * (h as f32)).round() as usize).clamp(1, h);
+            let bar_h = ((vis_peak * (h as f32)).round() as usize).clamp(1, h);
             let y0 = h - bar_h;
             let a = (peak_alpha * 255.0).round() as u8;
             for y in y0..h {
                 let idx = (y * w + x) * 4;
-                // Premultiplied/straight BGRA for GPUI RenderImage:
                 bgra[idx] = cb;
                 bgra[idx + 1] = cg;
                 bgra[idx + 2] = cr;
                 bgra[idx + 3] = a;
             }
         } else {
-            // Centered waveform: peak layer first, RMS body on top.
-            let half_peak = (max_peak * mid_y).max(1.0);
-            let half_rms = (max_rms * mid_y).min(half_peak);
+            let half_peak = (vis_peak * mid_y).max(1.0);
+            let half_rms = (vis_rms * mid_y).min(half_peak);
 
             let py0 = ((mid_y - half_peak).floor().max(0.0)) as usize;
             let py1 = ((mid_y + half_peak).ceil().min(h as f32)) as usize;

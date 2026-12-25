@@ -13,8 +13,9 @@ use loudnorm_live::session::TrackStatus;
 use loudnorm_live::types::Intent;
 
 use crate::theme::{
-    self, button_bg, button_hover, button_main_bg, button_main_text, continue_on_bg,
-    format_signed_db, format_time, preview_accent, text_dim, text_primary, warn,
+    self, bg_scope, border_subtle, button_bg, button_hover, button_main_bg, button_main_text,
+    continue_on_bg, continue_on_border, format_signed_db, format_time, keycap_bg, neon_cyan,
+    preview_accent, text_dim, text_primary, warn,
 };
 use crate::ui::LiveApp;
 use crate::ui::layout::LayoutMetrics;
@@ -164,6 +165,10 @@ impl LiveApp {
             .relative()
             .flex_1()
             .h(px(layout.next_wf_h))
+            .rounded(px(6.))
+            .bg(bg_scope())
+            .border_1()
+            .border_color(border_subtle())
             .overflow_hidden()
             .when(is_previewing_this, |d| d.cursor_pointer())
             .on_mouse_down(
@@ -238,8 +243,13 @@ impl LiveApp {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(text_dim())
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(theme::hex_alpha(0x00E5FF, 0.16))
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(neon_cyan())
                                     .child("NEXT"),
                             )
                             .child(
@@ -326,9 +336,15 @@ impl LiveApp {
                             } else {
                                 button_bg()
                             })
+                            .border_1()
+                            .border_color(if continue_is_on {
+                                continue_on_border()
+                            } else {
+                                border_subtle()
+                            })
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .when(can_continue, |b| {
                                 b.cursor_pointer().hover(|s| s.bg(button_hover())).on_click(
                                     cx.listener(move |this, _, window, cx| {
@@ -341,7 +357,7 @@ impl LiveApp {
                                     }),
                                 )
                             })
-                            .when(!can_continue, |b| b.opacity(0.4))
+                            .when(!can_continue, |b| b.opacity(0.38))
                             .child(
                                 div()
                                     .text_size(px(13.))
@@ -350,10 +366,19 @@ impl LiveApp {
                                     .child("Continue"),
                             )
                             .when(show_sc, |b| {
-                                b.child(div().text_size(px(11.)).text_color(text_dim()).child("L"))
+                                b.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(keycap_bg())
+                                        .text_size(px(10.))
+                                        .text_color(text_dim())
+                                        .child("L"),
+                                )
                             }),
                     )
-                    // The ONE bright button: Launch next (`02` §7, `04` §2)
+                    // The ONE bright neon primary CTA: Launch next
                     .child(
                         div()
                             .id("btn-launch-next")
@@ -363,10 +388,10 @@ impl LiveApp {
                             .bg(button_main_bg())
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .when(can_launch, |b| {
                                 b.cursor_pointer()
-                                    .hover(|s| s.opacity(0.92))
+                                    .hover(|s| s.opacity(0.90))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.backend.dispatch(Intent::LaunchNext);
                                         this.focus_root(window, cx);
@@ -377,15 +402,20 @@ impl LiveApp {
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::BOLD)
                                     .text_color(button_main_text())
                                     .child("Launch next"),
                             )
                             .when(show_sc, |b| {
                                 b.child(
                                     div()
-                                        .text_size(px(11.))
-                                        .text_color(rgba(0x15151799))
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgba(0x00000024))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(button_main_text())
                                         .child("↵"),
                                 )
                             }),
