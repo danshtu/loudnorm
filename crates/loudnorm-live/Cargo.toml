@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 cpal = "=0.18.2"
+directories = "6.0.0"
 ebur128 = "0.1.11"
 loudnorm-core = { path = "../loudnorm-core" }
 rtrb = "0.4.1"
@@ -22,6 +23,9 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros", "fs"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 [dev-dependencies]
 sysinfo = "0.40.4"

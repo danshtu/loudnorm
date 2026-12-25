@@ -6,6 +6,8 @@ pub mod fake;
 pub mod import;
 pub mod pcm_cache;
 pub mod player;
+pub mod set;
+pub mod settings;
 pub mod types;
 pub mod waveform;
 
