@@ -1,0 +1,461 @@
+//! Now Playing section (`04` §1, §4): header (name, status, Pause/Fade out/Stop,
+//! elapsed & remaining time), 132 px loudness-coloured waveform with ⌥/Ctrl-click
+//! jump & played overlay, and 26 px post-limiter output meter.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use loudnorm_live::session::TrackStatus;
+use loudnorm_live::types::{Intent, JumpTo};
+
+use crate::theme::{
+    self, format_remaining, format_signed_db, format_time, played_overlay, text_dim, text_primary,
+    warn,
+};
+use crate::ui::LiveApp;
+use crate::waveform_img::WaveformStyle;
+
+impl LiveApp {
+    pub(crate) fn render_now_playing(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let snap = self.backend.snapshot();
+        let playing = self.backend.session.playing.clone();
+        let open_set_id = self.backend.session.open_set.clone();
+
+        // Resolve playing track info (works even when another set is open!).
+        let mut title = "Nothing playing".to_owned();
+        let mut status_text;
+        let mut status_warn = false;
+        let mut duration_secs = 0.0f64;
+        let mut gain_db = 0.0f64;
+        let mut wf_img: Option<Arc<RenderImage>> = None;
+
+        if let Some(ref p) = playing {
+            if let Some(set) = self.backend.session.sets.get(&p.set_id)
+                && let Some(idx) = set.index_of(&p.track_id)
+            {
+                let st = &set.tracks[idx];
+                title = st.track.name.clone();
+                duration_secs = (st.track.duration_ms.unwrap_or(0) as f64) / 1000.0;
+                if let Some(loud) = st.track.loudness {
+                    gain_db = f64::from(self.backend.session.track_gain_db(loud));
+                }
+
+                let state_word = if p.paused {
+                    "Paused"
+                } else if !p.allow_continue {
+                    "Fading out"
+                } else {
+                    "Playing"
+                };
+
+                let mut parts = vec![state_word.to_owned()];
+                if p.set_id != open_set_id {
+                    parts.push(format!("from {}", set.name));
+                }
+                if st.track.continues
+                    && p.allow_continue
+                    && let Some(next_t) = set.tracks.get(idx + 1)
+                {
+                    if next_t.is_ready() {
+                        parts.push(format!("then {}", next_t.track.name));
+                    } else {
+                        let reason = match next_t.status {
+                            TrackStatus::Missing => "is missing",
+                            TrackStatus::Failed(_) => "can’t play",
+                            _ => "isn’t ready",
+                        };
+                        parts.push(format!("stops after: {} {reason}", next_t.track.name));
+                        status_warn = true;
+                    }
+                }
+                if p.allow_continue || p.paused {
+                    parts.push(format!("leveled {}", format_signed_db(gain_db)));
+                }
+                status_text = parts.join(" · ");
+
+                if let Some(wf) = self.backend.waveforms.get(&p.track_id) {
+                    let img = self.wf_cache.get_or_render(
+                        &p.track_id,
+                        wf,
+                        WaveformStyle::Main,
+                        1200,
+                        264,
+                        gain_db,
+                        self.backend.settings.house_level_lufs,
+                    );
+                    wf_img = Some(img);
+                }
+            } else {
+                title = "Playing (removed from set)".to_owned();
+                status_text = if p.paused {
+                    "Paused".into()
+                } else {
+                    "Playing".into()
+                };
+            }
+        } else {
+            // Idle status line (`04` §4).
+            status_text = match self.backend.session.current_set() {
+                Some(set) if set.tracks.is_empty() => "This set is empty".into(),
+                Some(set) => match set.next.as_ref().and_then(|id| set.get(id)) {
+                    Some(next_t) => format!("Launch next starts {}", next_t.track.name),
+                    None => "Click a pad to line it up".into(),
+                },
+                None => "This set is empty".into(),
+            };
+        }
+
+        // Plain-click jump hint (shown for 2.5 s after clicking waveform without modifier).
+        if let Some(until) = self.jump_hint_until
+            && Instant::now() < until
+        {
+            let mod_key = if cfg!(target_os = "macos") {
+                "⌥"
+            } else {
+                "Ctrl"
+            };
+            if !status_text.is_empty() {
+                status_text.push_str(" · ");
+            }
+            status_text.push_str(&format!("Hold {mod_key} and click to jump"));
+        }
+
+        let is_playing = playing.is_some();
+        let is_paused = playing.as_ref().is_some_and(|p| p.paused);
+        let elapsed_secs = if is_playing {
+            snap.main_position.as_secs_f64().min(duration_secs.max(0.0))
+        } else {
+            0.0
+        };
+        let remaining_secs = (duration_secs - elapsed_secs).max(0.0);
+        let progress = if is_playing && duration_secs > 0.01 {
+            (elapsed_secs / duration_secs).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+
+        // Header row (48 px, 10 px above)
+        let header =
+            div()
+                .mt(px(10.))
+                .h(px(48.))
+                .px(px(24.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if is_playing {
+                                    text_primary()
+                                } else {
+                                    text_dim()
+                                })
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if status_warn { warn() } else { text_dim() })
+                                .truncate()
+                                .child(status_text),
+                        ),
+                )
+                // Transport buttons: Pause/Resume, Fade out, Stop
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.transport_button(
+                            "btn-pause",
+                            if is_paused { "Resume" } else { "Pause" },
+                            "Space",
+                            is_playing,
+                            cx.listener(|this, _, window, cx| {
+                                this.backend.dispatch(Intent::PauseResume);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(self.transport_button(
+                            "btn-fade-out",
+                            "Fade out",
+                            "Esc",
+                            is_playing,
+                            cx.listener(|this, _, window, cx| {
+                                this.backend.dispatch(Intent::FadeOut);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(self.transport_button(
+                            "btn-stop",
+                            "Stop",
+                            "⇧Esc",
+                            is_playing,
+                            cx.listener(|this, _, window, cx| {
+                                this.backend.dispatch(Intent::Stop);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }),
+                        )),
+                )
+                // Elapsed + Remaining time
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(12.))
+                        .child(div().text_size(px(12.)).text_color(text_dim()).child(
+                            if is_playing {
+                                format_time(elapsed_secs)
+                            } else {
+                                "0:00".into()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(30.))
+                                .font_weight(FontWeight::LIGHT)
+                                .text_color(if is_playing {
+                                    text_primary()
+                                } else {
+                                    text_dim()
+                                })
+                                .child(if is_playing {
+                                    format_remaining(remaining_secs)
+                                } else {
+                                    "−0:00".into()
+                                }),
+                        ),
+                );
+
+        // Big 132 px waveform + 26 px output meter (18 px gap)
+        let wf_bounds_ref = self.main_wf_bounds.clone();
+        let wf_area = div()
+            .id("main-waveform")
+            .relative()
+            .flex_1()
+            .h(px(132.))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.focus_root(window, cx);
+                    if !is_playing || duration_secs <= 0.0 {
+                        return;
+                    }
+                    let has_jump_mod = if cfg!(target_os = "macos") {
+                        e.modifiers.alt
+                    } else {
+                        e.modifiers.control
+                    };
+                    if has_jump_mod {
+                        if let Some(bounds) = *this.main_wf_bounds.borrow() {
+                            let w = f32::from(bounds.size.width).max(1.0);
+                            let rel_x =
+                                (f32::from(e.position.x - bounds.origin.x) / w).clamp(0.0, 1.0);
+                            let target = Duration::from_secs_f64(duration_secs * f64::from(rel_x));
+                            this.backend
+                                .dispatch(Intent::Jump(JumpTo::Absolute(target)));
+                            this.jump_hint_until = None;
+                            cx.notify();
+                        }
+                    } else {
+                        // Plain click NEVER moves playback; shows 2.5 s hint (`02` §4.3, `04` §4).
+                        this.jump_hint_until = Some(Instant::now() + Duration::from_millis(2500));
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *wf_bounds_ref.borrow_mut() = Some(bounds);
+                    },
+                    move |bounds, (), window, _| {
+                        if let Some(ref img) = wf_img {
+                            let _ = window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                Arc::clone(img),
+                                0,
+                                false,
+                            );
+                        } else {
+                            // Subtle center line when idle.
+                            let mid = bounds.origin.y + bounds.size.height * 0.5;
+                            let line = Bounds::new(
+                                point(bounds.origin.x, mid),
+                                size(bounds.size.width, px(1.)),
+                            );
+                            window.paint_quad(fill(line, rgba(0xFFFFFF14)));
+                        }
+                        if is_playing && progress > 0.0 {
+                            let played_w = bounds.size.width * progress;
+                            let dim_rect =
+                                Bounds::new(bounds.origin, size(played_w, bounds.size.height));
+                            window.paint_quad(fill(dim_rect, played_overlay()));
+                            let head = Bounds::new(
+                                point(bounds.origin.x + played_w, bounds.origin.y),
+                                size(px(2.), bounds.size.height),
+                            );
+                            window.paint_quad(fill(head, text_primary()));
+                        }
+                    },
+                )
+                .size_full(),
+            );
+
+        // Output meter (26 px wide, 18 px away from waveform)
+        let meter = render_output_meter(snap.meter);
+
+        let wf_row = div()
+            .mt(px(12.))
+            .px(px(24.))
+            .h(px(132.))
+            .flex()
+            .items_center()
+            .gap(px(18.))
+            .child(wf_area)
+            .child(meter);
+
+        div().flex().flex_col().child(header).child(wf_row)
+    }
+
+    fn transport_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        shortcut: &'static str,
+        enabled: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .px(px(12.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .bg(theme::button_bg())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme::button_hover()))
+                    .on_click(on_click)
+            })
+            .when(!enabled, |d| d.opacity(0.4))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(text_dim())
+                    .child(shortcut),
+            )
+    }
+}
+
+fn render_output_meter(reading: loudnorm_live::player::meter::MeterReading) -> impl IntoElement {
+    let norm = |db: f32| -> f32 {
+        if !db.is_finite() {
+            0.0
+        } else {
+            ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+        }
+    };
+    let bar_color = |db: f32| -> Hsla {
+        if db > -3.0 {
+            rgb(0xFF6961).into()
+        } else if db > -14.0 {
+            rgb(0xF4B662).into()
+        } else {
+            rgb(0x547ABA).into()
+        }
+    };
+    let lh = norm(reading.peak_left_db);
+    let rh = norm(reading.peak_right_db);
+    let lufs_str = if reading.short_term_lufs.is_finite() {
+        format!("−{:.0}", reading.short_term_lufs.abs())
+    } else {
+        "−∞".to_owned()
+    };
+
+    div()
+        .w(px(26.))
+        .h(px(132.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .w(px(20.))
+                .h(px(112.))
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .w(px(8.))
+                        .h_full()
+                        .rounded(px(3.))
+                        .bg(rgba(0xFFFFFF12))
+                        .flex()
+                        .items_end()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(relative(lh))
+                                .bg(bar_color(reading.peak_left_db)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(8.))
+                        .h_full()
+                        .rounded(px(3.))
+                        .bg(rgba(0xFFFFFF12))
+                        .flex()
+                        .items_end()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(relative(rh))
+                                .bg(bar_color(reading.peak_right_db)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(text_dim())
+                .child(lufs_str),
+        )
+}

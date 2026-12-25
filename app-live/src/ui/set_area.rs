@@ -1,0 +1,947 @@
+//! Set header, 6-column Pads grid, Continue connectors, and List view (`04` §1, §4).
+//!
+//! Critical product rule (`02` §4.2, owner decision):
+//! **Mouse clicks or double-clicks in the pads or list NEVER start, stop, or
+//! change playback.** They ONLY select the track as Next.
+
+use std::sync::Arc;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use loudnorm_core::engine::{LoudnormParams, Measurement, plan_gain};
+use loudnorm_live::session::{GRID_COLUMNS, SessionTrack, TrackStatus};
+use loudnorm_live::settings::ViewMode;
+use loudnorm_live::types::{Intent, TrackId, TrackSource};
+
+use crate::keys::pad_key_label;
+use crate::theme::{
+    bg_popover, bg_set, button_bg, button_hover, empty_slot_bg, format_remaining, format_signed_db,
+    format_time, key_chip_bg, link_arrow, link_pill, preview_accent, segment_selected, text_dim,
+    text_primary, track_palette, warn,
+};
+use crate::ui::{LiveApp, OpenPopover};
+use crate::waveform_img::WaveformStyle;
+
+/// Drag payload for reordering pads/rows by dragging (`02` §4.2, `04` §4).
+#[derive(Clone)]
+struct DragTrack {
+    id: TrackId,
+    name: String,
+}
+
+impl Render for DragTrack {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(bg_popover())
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text_primary())
+            .child(self.name.clone())
+    }
+}
+
+impl LiveApp {
+    pub(crate) fn render_set_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view_mode = self.backend.settings.view_mode;
+        let header = self.render_set_header(cx);
+        let body = match view_mode {
+            ViewMode::Pads => self.render_pads_grid(cx).into_any_element(),
+            ViewMode::List => self.render_list_view(cx).into_any_element(),
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .bg(bg_set())
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .id("set-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    fn render_set_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open_id = self.backend.session.open_set.clone();
+        let (set_name, summary_normal, summary_warn) =
+            if let Some(set) = self.backend.session.sets.get(&open_id) {
+                let total = set.tracks.len();
+                let dur_ms: u64 = set
+                    .tracks
+                    .iter()
+                    .map(|t| t.track.duration_ms.unwrap_or(0))
+                    .sum();
+                let mins = (dur_ms / 60_000).max(u64::from(dur_ms > 0));
+                let measuring = set
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.status, TrackStatus::Preparing { .. }))
+                    .count();
+                let missing = set
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.status, TrackStatus::Missing))
+                    .count();
+                let failed = set
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.status, TrackStatus::Failed(_)))
+                    .count();
+                let linked = set
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.track.source, TrackSource::Linked(_)))
+                    .count();
+
+                let track_word = if total == 1 { "track" } else { "tracks" };
+                let mut parts = vec![format!("{total} {track_word}, {mins} min")];
+                if measuring > 0 {
+                    parts.push(format!("measuring {measuring}"));
+                } else if missing == 0 && failed == 0 && total > 0 {
+                    parts.push("all ready".into());
+                }
+                if linked > 0 {
+                    parts.push(format!("{linked} linked"));
+                }
+                let warn_part = if missing > 0 {
+                    Some(format!(
+                        "{missing} {} missing",
+                        if missing == 1 { "file" } else { "files" }
+                    ))
+                } else if failed > 0 {
+                    Some(format!("{failed} unreadable"))
+                } else {
+                    None
+                };
+                (set.name.clone(), parts.join(" · "), warn_part)
+            } else {
+                ("Untitled set".into(), "0 tracks".into(), None)
+            };
+
+        let view_mode = self.backend.settings.view_mode;
+
+        div()
+            .h(px(56.))
+            .px(px(24.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .id("btn-set-menu")
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_popover(OpenPopover::SetMenu);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .child(set_name),
+                            )
+                            .child(div().text_size(px(12.)).text_color(text_dim()).child("▾")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .child(div().text_color(text_dim()).child(summary_normal))
+                            .when_some(summary_warn, |d, w| {
+                                d.child(div().text_color(text_dim()).child("·"))
+                                    .child(div().text_color(warn()).child(w))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("btn-add-files")
+                            .px(px(12.))
+                            .h(px(30.))
+                            .rounded(px(8.))
+                            .bg(button_bg())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_add_files(window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary())
+                                    .child("Add files"),
+                            )
+                            .child(div().text_size(px(11.)).text_color(text_dim()).child(
+                                if cfg!(target_os = "macos") {
+                                    "⌘I"
+                                } else {
+                                    "Ctrl+I"
+                                },
+                            )),
+                    )
+                    // Pads / List segmented switch
+                    .child(
+                        div()
+                            .p(px(2.))
+                            .rounded(px(8.))
+                            .bg(button_bg())
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("seg-pads")
+                                    .px(px(10.))
+                                    .h(px(26.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .when(view_mode == ViewMode::Pads, |d| d.bg(segment_selected()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.backend
+                                            .update_settings(|s| s.view_mode = ViewMode::Pads);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_primary())
+                                            .child("Pads"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("seg-list")
+                                    .px(px(10.))
+                                    .h(px(26.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .when(view_mode == ViewMode::List, |d| d.bg(segment_selected()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.backend
+                                            .update_settings(|s| s.view_mode = ViewMode::List);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_primary())
+                                            .child("List"),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_pads_grid(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open_id = self.backend.session.open_set.clone();
+        let tracks: Vec<SessionTrack> = self
+            .backend
+            .session
+            .sets
+            .get(&open_id)
+            .map(|s| s.tracks.clone())
+            .unwrap_or_default();
+        let next_id = self
+            .backend
+            .session
+            .sets
+            .get(&open_id)
+            .and_then(|s| s.next.clone());
+        let playing = self.backend.session.playing.clone();
+        let preview = self.backend.session.preview.clone();
+        let snap = self.backend.snapshot();
+
+        // At least 18 slots (3 rows of 6) so an empty grid keeps its shape (`04` §1).
+        let total_slots = tracks.len().max(18).div_ceil(GRID_COLUMNS) * GRID_COLUMNS;
+        let rows_count = total_slots / GRID_COLUMNS;
+
+        let mut rows_container = div().px(px(24.)).pb(px(24.)).flex().flex_col().gap(px(12.));
+
+        for r in 0..rows_count {
+            let mut row = div().relative().w_full().flex().gap(px(12.));
+            for c in 0..GRID_COLUMNS {
+                let idx = r * GRID_COLUMNS + c;
+                if let Some(st) = tracks.get(idx) {
+                    let is_playing_here = playing
+                        .as_ref()
+                        .is_some_and(|p| p.set_id == open_id && p.track_id == st.track.id);
+                    let is_previewing_here = preview
+                        .as_ref()
+                        .is_some_and(|p| p.set_id == open_id && p.track_id == st.track.id);
+                    let is_next = next_id.as_ref() == Some(&st.track.id);
+
+                    let follower_ready = tracks.get(idx + 1).is_some_and(SessionTrack::is_ready);
+                    let show_right_connector = st.track.continues && idx + 1 < tracks.len();
+                    let prev_continues_wrap = c == 0
+                        && idx > 0
+                        && tracks.get(idx - 1).is_some_and(|prev| prev.track.continues);
+
+                    let pad = self.render_pad(
+                        idx,
+                        st,
+                        is_playing_here,
+                        is_previewing_here,
+                        is_next,
+                        snap.main_position.as_secs_f64(),
+                        snap.preview_position.as_secs_f64(),
+                        show_right_connector,
+                        follower_ready,
+                        prev_continues_wrap,
+                        cx,
+                    );
+                    row = row.child(pad);
+                } else {
+                    let is_first_empty = idx == tracks.len();
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(122.))
+                            .rounded(px(10.))
+                            .bg(empty_slot_bg())
+                            .p(px(12.))
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child(
+                                div().flex().justify_end().child(
+                                    div()
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .rounded(px(6.))
+                                        .bg(rgba(0x00000022))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.))
+                                        .text_color(rgba(0xFFFFFF44))
+                                        .child(pad_key_label(idx)),
+                                ),
+                            )
+                            .when(is_first_empty, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(text_dim())
+                                        .child("Drop audio here"),
+                                )
+                            }),
+                    );
+                }
+            }
+            rows_container = rows_container.child(row);
+        }
+
+        rows_container
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_pad(
+        &mut self,
+        idx: usize,
+        st: &SessionTrack,
+        is_playing: bool,
+        is_previewing: bool,
+        is_next: bool,
+        main_pos_secs: f64,
+        preview_pos_secs: f64,
+        show_right_connector: bool,
+        follower_ready: bool,
+        show_left_wrap_connector: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pal = track_palette(st.track.color);
+        let dur_secs = (st.track.duration_ms.unwrap_or(0) as f64) / 1000.0;
+        let tid = st.track.id.clone();
+
+        let (capped_low, gain_db) = if let Some(loud) = st.track.loudness {
+            let plan = plan_gain(
+                &Measurement {
+                    input_i: loud.integrated,
+                    input_tp: loud.true_peak,
+                    ..Measurement::default()
+                },
+                &LoudnormParams {
+                    i: self.backend.settings.house_level_lufs,
+                    tp: self.backend.settings.peak_ceiling_db,
+                    lra: 11.0,
+                },
+            );
+            let low = plan
+                .limited_by_peak
+                .then(|| (self.backend.settings.house_level_lufs - plan.expected_i).abs());
+            (low, plan.gain_db)
+        } else {
+            (None, 0.0)
+        };
+
+        let bg_color: Hsla = match &st.status {
+            TrackStatus::Ready { .. } => {
+                if is_playing {
+                    rgb(pal.playing_rest).into()
+                } else {
+                    rgb(pal.pad).into()
+                }
+            }
+            TrackStatus::Preparing { .. } | TrackStatus::Missing | TrackStatus::Failed(_) => {
+                bg_popover()
+            }
+        };
+
+        let fill_fraction: Option<(f32, Hsla)> = match &st.status {
+            TrackStatus::Ready { .. } if is_playing && dur_secs > 0.01 => Some((
+                (main_pos_secs / dur_secs).clamp(0.0, 1.0) as f32,
+                rgb(pal.playing_played).into(),
+            )),
+            TrackStatus::Ready { .. } if is_previewing && dur_secs > 0.01 => Some((
+                (preview_pos_secs / dur_secs).clamp(0.0, 1.0) as f32,
+                rgb(pal.previewed).into(),
+            )),
+            TrackStatus::Preparing { fraction } => {
+                Some((fraction.unwrap_or(0.25), rgba(0xFFFFFF14).into()))
+            }
+            _ => None,
+        };
+
+        let (second_line, second_color) = match &st.status {
+            TrackStatus::Ready { .. } => {
+                if is_playing {
+                    let rem = (dur_secs - main_pos_secs).max(0.0);
+                    (format_remaining(rem), text_primary())
+                } else if is_previewing {
+                    (
+                        format!("previewing {}", format_time(preview_pos_secs)),
+                        preview_accent(),
+                    )
+                } else if is_next {
+                    (format!("Next · {}", format_time(dur_secs)), text_primary())
+                } else if let Some(low) = capped_low {
+                    (
+                        format!("{} · {low:.1} dB low", format_time(dur_secs)),
+                        warn(),
+                    )
+                } else {
+                    (format_time(dur_secs), rgba(0xFFFFFFCC).into())
+                }
+            }
+            TrackStatus::Preparing { .. } => {
+                let label = if st.track.loudness.is_some() {
+                    "Preparing…"
+                } else {
+                    "Measuring…"
+                };
+                (label.into(), text_dim())
+            }
+            TrackStatus::Missing => ("File missing".into(), warn()),
+            TrackStatus::Failed(_) => ("Can’t read this file".into(), warn()),
+        };
+
+        let silhouette = self.backend.waveforms.get(&tid).map(|wf| {
+            self.wf_cache.get_or_render(
+                &tid,
+                wf,
+                WaveformStyle::PadSilhouette,
+                220,
+                40,
+                gain_db,
+                self.backend.settings.house_level_lufs,
+            )
+        });
+
+        let tid_click = tid.clone();
+        let tid_rclick = tid.clone();
+        let tid_locate = tid.clone();
+        let drag_payload = DragTrack {
+            id: tid.clone(),
+            name: st.track.name.clone(),
+        };
+
+        let pad_card = div()
+            .id(("pad", idx))
+            .relative()
+            .w_full()
+            .h(px(122.))
+            .rounded(px(10.))
+            .bg(bg_color)
+            .overflow_hidden()
+            .cursor_pointer()
+            // White ring on Next pad (`04` §4)
+            .when(is_next, |d| d.border_2().border_color(text_primary()))
+            .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .on_drop(cx.listener(move |this, dragged: &DragTrack, window, cx| {
+                this.backend.dispatch(Intent::Move(dragged.id.clone(), idx));
+                this.focus_root(window, cx);
+                cx.notify();
+            }))
+            // Click ONLY selects as Next — NEVER starts/stops playback (`02` §4.2)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_popovers();
+                    this.backend.dispatch(Intent::Select(tid_click.clone()));
+                    this.focus_root(window, cx);
+                    cx.notify();
+                }),
+            )
+            // Right-click opens song context menu WITHOUT selecting (`04` §4)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.open_popover = Some(OpenPopover::SongMenu {
+                        track_id: tid_rclick.clone(),
+                        position: e.position,
+                    });
+                    this.focus_root(window, cx);
+                    cx.notify();
+                }),
+            )
+            // Progress / playing / preview fill from left to right
+            .when_some(fill_fraction, |d, (frac, col)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(frac))
+                        .bg(col),
+                )
+            })
+            // Bottom waveform silhouette
+            .when_some(silhouette, |d, img| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(36.))
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    let _ = window.paint_image(
+                                        bounds,
+                                        bounds,
+                                        Corners::default(),
+                                        Arc::clone(&img),
+                                        0,
+                                        false,
+                                    );
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+            })
+            // Foreground content
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .truncate()
+                                    .child(st.track.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .flex_shrink_0()
+                                    .rounded(px(6.))
+                                    .bg(key_chip_bg())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary())
+                                    .child(pad_key_label(idx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(second_color)
+                                    .truncate()
+                                    .child(second_line),
+                            )
+                            .when(matches!(st.status, TrackStatus::Missing), |d| {
+                                d.child(
+                                    div()
+                                        .id(("locate-pad", idx))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .bg(button_hover())
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(text_primary())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.prompt_locate_track(
+                                                tid_locate.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Locate…"),
+                                )
+                            }),
+                    ),
+            );
+
+        // Wrapper holds pad + optional Continue connector pills (not clickable, `04` §4)
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(pad_card)
+            .when(show_right_connector, |d| {
+                let pill_col = if follower_ready { link_pill() } else { warn() };
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(-20.))
+                        .top(px(50.))
+                        .w(px(28.))
+                        .h(px(22.))
+                        .rounded(px(11.))
+                        .bg(pill_col)
+                        .border_2()
+                        .border_color(bg_set())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(link_arrow())
+                        .child("→"),
+                )
+            })
+            .when(show_left_wrap_connector, |d| {
+                let pill_col = if st.is_ready() { link_pill() } else { warn() };
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(-20.))
+                        .top(px(50.))
+                        .w(px(28.))
+                        .h(px(22.))
+                        .rounded(px(11.))
+                        .bg(pill_col)
+                        .border_2()
+                        .border_color(bg_set())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(link_arrow())
+                        .child("→"),
+                )
+            })
+    }
+
+    fn render_list_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open_id = self.backend.session.open_set.clone();
+        let tracks: Vec<SessionTrack> = self
+            .backend
+            .session
+            .sets
+            .get(&open_id)
+            .map(|s| s.tracks.clone())
+            .unwrap_or_default();
+        let next_id = self
+            .backend
+            .session
+            .sets
+            .get(&open_id)
+            .and_then(|s| s.next.clone());
+        let playing = self.backend.session.playing.clone();
+
+        let mut list = div()
+            .px(px(14.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            // Table header (`04` §1: Key 5%, Title 24%, Waveform 45%, Leveling 19%, Length 7%)
+            .child(
+                div()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.))
+                    .text_color(text_dim())
+                    .child(div().w(relative(0.05)).child("Key"))
+                    .child(div().w(relative(0.24)).child("Title"))
+                    .child(div().w(relative(0.45)).child("Waveform"))
+                    .child(div().w(relative(0.19)).child("Leveling"))
+                    .child(div().w(relative(0.07)).flex().justify_end().child("Length")),
+            );
+
+        for (idx, st) in tracks.iter().enumerate() {
+            let pal = track_palette(st.track.color);
+            let tid = st.track.id.clone();
+            let is_playing = playing
+                .as_ref()
+                .is_some_and(|p| p.set_id == open_id && p.track_id == tid);
+            let is_next = next_id.as_ref() == Some(&tid);
+            let dur_secs = (st.track.duration_ms.unwrap_or(0) as f64) / 1000.0;
+
+            let (leveling_str, leveling_col, gain_db) = match &st.status {
+                TrackStatus::Ready { .. } => {
+                    if let Some(loud) = st.track.loudness {
+                        let plan = plan_gain(
+                            &Measurement {
+                                input_i: loud.integrated,
+                                input_tp: loud.true_peak,
+                                ..Measurement::default()
+                            },
+                            &LoudnormParams {
+                                i: self.backend.settings.house_level_lufs,
+                                tp: self.backend.settings.peak_ceiling_db,
+                                lra: 11.0,
+                            },
+                        );
+                        if plan.limited_by_peak {
+                            let low =
+                                (self.backend.settings.house_level_lufs - plan.expected_i).abs();
+                            (format!("{low:.1} dB low"), warn(), plan.gain_db)
+                        } else {
+                            (format_signed_db(plan.gain_db), text_dim(), plan.gain_db)
+                        }
+                    } else {
+                        ("—".into(), text_dim(), 0.0)
+                    }
+                }
+                TrackStatus::Preparing { .. } => ("Measuring…".into(), text_dim(), 0.0),
+                TrackStatus::Missing => ("File missing".into(), warn(), 0.0),
+                TrackStatus::Failed(_) => ("Can’t read".into(), warn(), 0.0),
+            };
+
+            let wf_img = self.backend.waveforms.get(&tid).map(|wf| {
+                self.wf_cache.get_or_render(
+                    &tid,
+                    wf,
+                    WaveformStyle::Compact,
+                    420,
+                    28,
+                    gain_db,
+                    self.backend.settings.house_level_lufs,
+                )
+            });
+
+            let follower_ready = tracks.get(idx + 1).is_some_and(SessionTrack::is_ready);
+            let tid_click = tid.clone();
+            let tid_rclick = tid.clone();
+
+            list = list.child(
+                div()
+                    .id(("list-row", idx))
+                    .relative()
+                    .h(px(38.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(is_playing, |d| d.bg(rgb(pal.list_row_playing)))
+                    .when(is_next && !is_playing, |d| {
+                        d.bg(rgba(0xFFFFFF12))
+                            .border_1()
+                            .border_color(text_primary())
+                    })
+                    .hover(|s| s.bg(rgba(0xFFFFFF0D)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.close_popovers();
+                            this.backend.dispatch(Intent::Select(tid_click.clone()));
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            this.open_popover = Some(OpenPopover::SongMenu {
+                                track_id: tid_rclick.clone(),
+                                position: e.position,
+                            });
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .flex()
+                    .items_center()
+                    // Key 5% + vertical Continue connector bar (`04` §4)
+                    .child(
+                        div()
+                            .relative()
+                            .w(relative(0.05))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(22.))
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(pal.list_chip))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .child(pad_key_label(idx)),
+                            )
+                            .when(st.track.continues && idx + 1 < tracks.len(), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(9.))
+                                        .top(px(24.))
+                                        .w(px(4.))
+                                        .h(px(16.))
+                                        .rounded(px(2.))
+                                        .bg(if follower_ready { link_pill() } else { warn() }),
+                                )
+                            }),
+                    )
+                    // Title 24%
+                    .child(
+                        div()
+                            .w(relative(0.24))
+                            .pr(px(8.))
+                            .text_size(px(13.))
+                            .font_weight(if is_playing || is_next {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(text_primary())
+                            .truncate()
+                            .child(st.track.name.clone()),
+                    )
+                    // Waveform 45%
+                    .child(div().w(relative(0.45)).h(px(26.)).pr(px(12.)).when_some(
+                        wf_img,
+                        |d, img| {
+                            d.child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, (), window, _| {
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            bounds,
+                                            Corners::default(),
+                                            Arc::clone(&img),
+                                            0,
+                                            false,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            )
+                        },
+                    ))
+                    // Leveling 19%
+                    .child(
+                        div()
+                            .w(relative(0.19))
+                            .text_size(px(12.))
+                            .text_color(leveling_col)
+                            .truncate()
+                            .child(leveling_str),
+                    )
+                    // Length 7%
+                    .child(
+                        div()
+                            .w(relative(0.07))
+                            .flex()
+                            .justify_end()
+                            .text_size(px(12.))
+                            .text_color(text_dim())
+                            .child(format_time(dur_secs)),
+                    ),
+            );
+        }
+
+        if tracks.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(48.))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(text_dim())
+                    .child("Drop audio files here or click Add files"),
+            );
+        }
+
+        list
+    }
+}

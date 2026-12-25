@@ -1,0 +1,741 @@
+//! Root GPUI window for Loudnorm Live (`04-live-ui-spec.md`).
+
+mod next_row;
+mod now_playing;
+mod popovers;
+mod set_area;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use loudnorm_live::settings::ViewMode;
+use loudnorm_live::types::{Direction, Intent, JumpTo, TrackId};
+
+use crate::backend::{BannerAction, LiveBackend};
+use crate::drop_fix;
+use crate::keys::{HeldKeyGuard, pad_index_for_key};
+use crate::platform;
+use crate::theme::{
+    bg_popover, bg_top, button_bg, button_hover, format_lufs_int, text_dim, text_primary, warn,
+};
+use crate::waveform_img::WaveformImageCache;
+
+const SUPPORTED_AUDIO_EXTS: &[&str] = &[
+    "mp3", "wav", "aiff", "aif", "flac", "m4a", "aac", "ogg", "opus", "wma",
+];
+
+#[derive(Debug, Clone)]
+pub enum RenameTarget {
+    Set,
+    Track(TrackId),
+}
+
+#[derive(Debug, Clone)]
+pub enum OpenPopover {
+    OutputPicker,
+    Settings,
+    SetMenu,
+    SongMenu {
+        track_id: TrackId,
+        position: Point<Pixels>,
+    },
+    Rename {
+        target: RenameTarget,
+    },
+}
+
+/// Root GPUI view for Loudnorm Live.
+pub struct LiveApp {
+    pub(crate) backend: LiveBackend,
+    pub(crate) focus: FocusHandle,
+    pub(crate) wf_cache: WaveformImageCache,
+    pub(crate) held_keys: HeldKeyGuard,
+    pub(crate) open_popover: Option<OpenPopover>,
+    pub(crate) rename_buffer: String,
+    pub(crate) jump_hint_until: Option<Instant>,
+    pub(crate) main_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) next_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+}
+
+impl LiveApp {
+    pub fn new(
+        backend: LiveBackend,
+        exit_after: Option<Duration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+
+        // 30 Hz UI tick: redraws ONLY while playing, previewing, importing, or when backend state changes (`04` §5).
+        cx.spawn(async move |this, cx| {
+            let mut ticks: u64 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                ticks += 1;
+                let keep_going = this.update(cx, |app, cx| {
+                    let changed = app.backend.poll();
+                    // Refresh audio devices every ~2 s when a device was lost.
+                    if ticks.is_multiple_of(60) && app.backend.last_disconnected_main.is_some() {
+                        app.backend.refresh_devices();
+                    }
+                    let snap = app.backend.snapshot();
+                    let hint_expired = app.jump_hint_until.is_some_and(|u| Instant::now() >= u);
+                    if hint_expired {
+                        app.jump_hint_until = None;
+                    }
+                    let active_motion = snap.main_playing || snap.preview_playing;
+                    if changed || active_motion || hint_expired {
+                        cx.notify();
+                    }
+                });
+                if keep_going.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        if let Some(delay) = exit_after {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(delay).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+
+        Self {
+            backend,
+            focus,
+            wf_cache: WaveformImageCache::default(),
+            held_keys: HeldKeyGuard::default(),
+            open_popover: None,
+            rename_buffer: String::new(),
+            jump_hint_until: None,
+            main_wf_bounds: Rc::new(RefCell::new(None)),
+            next_wf_bounds: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    pub fn focus_root(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    pub fn toggle_popover(&mut self, pop: OpenPopover) {
+        let same = matches!(
+            (&self.open_popover, &pop),
+            (Some(OpenPopover::OutputPicker), OpenPopover::OutputPicker)
+                | (Some(OpenPopover::Settings), OpenPopover::Settings)
+                | (Some(OpenPopover::SetMenu), OpenPopover::SetMenu)
+        );
+        if same {
+            self.open_popover = None;
+        } else {
+            if matches!(pop, OpenPopover::OutputPicker | OpenPopover::Settings) {
+                self.backend.refresh_devices();
+            }
+            if matches!(pop, OpenPopover::SetMenu) {
+                self.backend.refresh_set_summaries();
+            }
+            self.open_popover = Some(pop);
+        }
+    }
+
+    pub fn close_popovers(&mut self) {
+        self.open_popover = None;
+    }
+
+    pub fn start_rename_set(&mut self) {
+        let cur_name = self
+            .backend
+            .session
+            .current_set()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Untitled set".into());
+        self.rename_buffer = cur_name;
+        self.open_popover = Some(OpenPopover::Rename {
+            target: RenameTarget::Set,
+        });
+    }
+
+    pub fn commit_rename(&mut self) {
+        let Some(OpenPopover::Rename { target }) = self.open_popover.take() else {
+            return;
+        };
+        let name = self.rename_buffer.trim().to_owned();
+        match target {
+            RenameTarget::Set => {
+                let final_name = if name.is_empty() {
+                    "Untitled set".to_owned()
+                } else {
+                    name
+                };
+                self.backend.rename_open_set(&final_name);
+            }
+            RenameTarget::Track(tid) => {
+                if !name.is_empty() {
+                    self.backend.dispatch(Intent::RenameTrack(tid, name));
+                }
+            }
+        }
+    }
+
+    pub fn show_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_popover(OpenPopover::Settings);
+        cx.notify();
+    }
+
+    pub fn trigger_new_set(&mut self, cx: &mut Context<Self>) {
+        self.backend.dispatch(Intent::NewSet);
+        self.start_rename_set();
+        cx.notify();
+    }
+
+    pub fn trigger_duplicate_set(&mut self, cx: &mut Context<Self>) {
+        self.backend.dispatch(Intent::DuplicateSet);
+        self.start_rename_set();
+        cx.notify();
+    }
+
+    pub fn prompt_add_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add audio files or folders".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let expanded = expand_audio_paths(&paths);
+                if !expanded.is_empty() {
+                    let _ = this.update(cx, |app, cx| {
+                        app.backend.dispatch(Intent::AddFiles(expanded));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_open_from_disk(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open set folder (.loudnormset)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.backend.dispatch(Intent::OpenFromDisk(folder));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_locate_track(
+        &mut self,
+        track_id: TrackId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Locate missing audio file".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.backend.dispatch(Intent::Locate(track_id, path));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn shutdown(&mut self) {
+        self.backend.shutdown();
+    }
+
+    fn handle_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        let mods = e.keystroke.modifiers;
+
+        // 1. Inline rename text input captures typing (`02` §4.2, `04` §5).
+        if matches!(self.open_popover, Some(OpenPopover::Rename { .. })) {
+            if key == "escape" {
+                if mods.shift {
+                    // ⇧Esc ALWAYS stops playback immediately, even during rename (`04` §6).
+                    self.backend.dispatch(Intent::Stop);
+                } else {
+                    self.close_popovers();
+                }
+                cx.notify();
+                return;
+            }
+            if key == "enter" {
+                self.commit_rename();
+                cx.notify();
+                return;
+            }
+            if key == "backspace" {
+                self.rename_buffer.pop();
+                cx.notify();
+                return;
+            }
+            if let Some(ref ch) = e.keystroke.key_char
+                && !mods.control
+                && !mods.platform
+                && !mods.alt
+                && ch.chars().all(|c| !c.is_control())
+            {
+                self.rename_buffer.push_str(ch);
+                cx.notify();
+            }
+            return;
+        }
+
+        // 2. Held-key filter across all OSes including X11 (`03` §7, D-57).
+        if !self.held_keys.on_key_down(key, e.is_held) {
+            return;
+        }
+
+        // 3. ⇧Esc ALWAYS stops playback at once, whatever popover is open (`04` §6).
+        if key == "escape" && mods.shift {
+            self.backend.dispatch(Intent::Stop);
+            cx.notify();
+            return;
+        }
+
+        // 4. Plain Esc closes an open popover first; only fades out when nothing is open (`04` §6).
+        if key == "escape" {
+            if self.open_popover.is_some() {
+                self.close_popovers();
+            } else {
+                self.backend.dispatch(Intent::FadeOut);
+            }
+            cx.notify();
+            return;
+        }
+
+        // 5. Platform shortcuts (⌘ on macOS, Ctrl on Linux/Windows)
+        let cmd_mod = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+        if cmd_mod {
+            match key.to_ascii_lowercase().as_str() {
+                "i" => {
+                    self.prompt_add_files(window, cx);
+                    return;
+                }
+                "n" => {
+                    self.trigger_new_set(cx);
+                    return;
+                }
+                "d" => {
+                    self.trigger_duplicate_set(cx);
+                    return;
+                }
+                "o" => {
+                    self.prompt_open_from_disk(window, cx);
+                    return;
+                }
+                "," => {
+                    self.toggle_popover(OpenPopover::Settings);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // 6. Jump 5 s: ⌥← / ⌥→ on macOS, Ctrl← / Ctrl→ on Linux/Windows (`04` §6).
+        let jump_mod = if cfg!(target_os = "macos") {
+            mods.alt
+        } else {
+            mods.control
+        };
+        if jump_mod {
+            if key == "left" {
+                self.backend
+                    .dispatch(Intent::Jump(JumpTo::RelativeSecs(-5.0)));
+                cx.notify();
+                return;
+            }
+            if key == "right" {
+                self.backend
+                    .dispatch(Intent::Jump(JumpTo::RelativeSecs(5.0)));
+                cx.notify();
+                return;
+            }
+        }
+
+        // Ignore modified keys for bare transport/pad shortcuts (`04` §6).
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+
+        // 7. Transport, navigation, and pad keys (`02` §4.4, `04` §6).
+        match key.to_ascii_lowercase().as_str() {
+            "space" => {
+                self.backend.dispatch(Intent::PauseResume);
+                cx.notify();
+            }
+            "enter" => {
+                self.backend.dispatch(Intent::LaunchNext);
+                cx.notify();
+            }
+            "up" => {
+                self.backend.dispatch(Intent::MoveSelection(Direction::Up));
+                cx.notify();
+            }
+            "down" => {
+                self.backend
+                    .dispatch(Intent::MoveSelection(Direction::Down));
+                cx.notify();
+            }
+            "left" => {
+                if self.backend.settings.view_mode == ViewMode::Pads {
+                    self.backend
+                        .dispatch(Intent::MoveSelection(Direction::Left));
+                    cx.notify();
+                }
+            }
+            "right" => {
+                if self.backend.settings.view_mode == ViewMode::Pads {
+                    self.backend
+                        .dispatch(Intent::MoveSelection(Direction::Right));
+                    cx.notify();
+                }
+            }
+            "l" => {
+                if let Some(tid) = self
+                    .backend
+                    .session
+                    .current_set()
+                    .and_then(|s| s.next.clone())
+                {
+                    self.backend.dispatch(Intent::ToggleContinue(tid));
+                    cx.notify();
+                }
+            }
+            "p" => {
+                self.backend.dispatch(Intent::TogglePreview);
+                cx.notify();
+            }
+            other => {
+                if let Some(slot) = pad_index_for_key(other) {
+                    self.backend.dispatch(Intent::PadKey(slot));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let house = format!(
+            "{} LUFS",
+            format_lufs_int(self.backend.settings.house_level_lufs)
+        );
+        let output_label = self
+            .backend
+            .settings
+            .main_output
+            .as_ref()
+            .and_then(|id| self.backend.devices.iter().find(|d| &d.id == id))
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "No output".into());
+
+        div()
+            .h(px(48.))
+            .pl(px(if cfg!(target_os = "macos") { 84. } else { 20. }))
+            .pr(px(16.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child("Loudnorm Live"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("toolbar-house")
+                            .px(px(10.))
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .bg(button_bg())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(text_dim())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_popover(OpenPopover::Settings);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                            .child(house),
+                    )
+                    .child(
+                        div()
+                            .id("toolbar-output")
+                            .px(px(10.))
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .bg(button_bg())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_popover(OpenPopover::OutputPicker);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(text_primary())
+                                    .child(output_label),
+                            )
+                            .child(div().text_size(px(11.)).text_color(text_dim()).child("▾")),
+                    )
+                    .child(
+                        div()
+                            .id("toolbar-settings")
+                            .px(px(10.))
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .bg(button_bg())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(button_hover()))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_popover(OpenPopover::Settings);
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                            .child("Settings"),
+                    ),
+            )
+    }
+
+    fn render_banner(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(banner) = self.backend.banner.clone() else {
+            return div().into_any_element();
+        };
+        let action_label = banner.action.as_ref().map(|a| match a {
+            BannerAction::ChooseOutput => "Choose output",
+            BannerAction::Resume => "Resume",
+            BannerAction::RetrySave => "Try again",
+            BannerAction::ShowSetFolder => "Show",
+        });
+        let action_kind = banner.action.clone();
+
+        div()
+            .px(px(24.))
+            .py(px(8.))
+            .bg(bg_popover())
+            .border_y_1()
+            .border_color(rgba(0xFFC47133))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(13.)).text_color(warn()).child("▲"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_primary())
+                            .child(banner.text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when_some(action_label, |d, lbl| {
+                        let act = action_kind.clone();
+                        d.child(
+                            div()
+                                .id("banner-action")
+                                .px(px(10.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(button_hover())
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_primary())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    match act {
+                                        Some(BannerAction::ChooseOutput) => {
+                                            this.toggle_popover(OpenPopover::OutputPicker);
+                                        }
+                                        Some(BannerAction::Resume) => {
+                                            if let Some((id, _)) =
+                                                this.backend.last_disconnected_main.take()
+                                            {
+                                                this.backend.update_settings(|s| {
+                                                    s.main_output = Some(id);
+                                                });
+                                            }
+                                            this.backend.dispatch(Intent::PauseResume);
+                                            this.backend.banner = None;
+                                        }
+                                        Some(BannerAction::RetrySave) => {
+                                            let open_id = this.backend.session.open_set.clone();
+                                            this.backend.banner = None;
+                                            this.backend.save_set_now(&open_id);
+                                        }
+                                        Some(BannerAction::ShowSetFolder) => {
+                                            if let Some(p) = this.backend.open_set_folder_path() {
+                                                platform::reveal_in_file_manager(&p);
+                                            }
+                                            this.backend.banner = None;
+                                        }
+                                        None => {}
+                                    }
+                                    this.focus_root(window, cx);
+                                    cx.notify();
+                                }))
+                                .child(lbl),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("banner-dismiss")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(text_dim())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.backend.banner = None;
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }))
+                            .child("✕"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for LiveApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toolbar = self.render_toolbar(cx);
+        let now_playing = self.render_now_playing(cx);
+        let next_row = self.render_next_row(cx);
+        let banner = self.render_banner(cx);
+        let set_area = self.render_set_area(cx);
+        let popover = self.render_popover_layer(cx);
+
+        div()
+            .id("live-root")
+            .relative()
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(bg_top())
+            .text_color(text_primary())
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
+                this.held_keys.on_key_up(e.keystroke.key.as_str());
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let expanded = expand_audio_paths(paths.paths());
+                if !expanded.is_empty() {
+                    this.backend.dispatch(Intent::AddFiles(expanded));
+                    this.focus_root(window, cx);
+                    cx.notify();
+                }
+            }))
+            // Top half (`bg.top = #151517`)
+            .child(
+                div()
+                    .bg(bg_top())
+                    .flex()
+                    .flex_col()
+                    .child(toolbar)
+                    .child(now_playing)
+                    .child(next_row),
+            )
+            .child(banner)
+            // Bottom half (`bg.set = #1C1C1E`)
+            .child(set_area)
+            // Popovers / context menus
+            .child(popover)
+            // D-42 drop-after-key-press fix
+            .child(drop_fix::external_drag_fix())
+    }
+}
+
+/// Expands dropped files and folders recursively into supported audio file paths (`02` §4.1).
+pub fn expand_audio_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for p in paths {
+        collect_audio(p, &mut out);
+    }
+    out
+}
+
+fn collect_audio(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        out.push(path.to_path_buf());
+    } else if path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        children.sort();
+        for c in children {
+            if c.is_dir() {
+                collect_audio(&c, out);
+            } else if c.is_file()
+                && c.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| SUPPORTED_AUDIO_EXTS.contains(&ext.to_lowercase().as_str()))
+            {
+                out.push(c);
+            }
+        }
+    }
+}
