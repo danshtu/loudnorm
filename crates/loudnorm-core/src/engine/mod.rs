@@ -413,7 +413,8 @@ pub struct DecodeOutcome {
     pub stderr_tail: String,
 }
 
-type WaitFuture = Pin<Box<dyn std::future::Future<Output = Result<DecodeOutcome, EngineError>> + Send>>;
+type WaitFuture =
+    Pin<Box<dyn std::future::Future<Output = Result<DecodeOutcome, EngineError>> + Send>>;
 type KillFn = Box<dyn FnOnce() + Send>;
 
 /// Waits for a running [`Engine::decode`] process to finish, or kills and reaps it.
