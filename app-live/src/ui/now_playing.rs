@@ -12,10 +12,11 @@ use loudnorm_live::types::{Intent, JumpTo};
 
 use crate::theme::{
     self, bg_scope, border_subtle, format_remaining, format_signed_db, format_time, keycap_bg,
-    neon_cyan, played_overlay, tabular_nums, text_dim, text_primary, warn,
+    played_overlay, tabular_nums, text_dim, text_primary, warn,
 };
 use crate::ui::LiveApp;
 use crate::ui::layout::LayoutMetrics;
+use crate::ui::meter_view::render_glow_meter;
 use crate::waveform_img::WaveformStyle;
 
 impl LiveApp {
@@ -353,8 +354,12 @@ impl LiveApp {
                 .size_full(),
             );
 
-        // Output meter (26 px wide, 18 px away from waveform, scales with waveform height)
-        let meter = render_output_meter(snap.meter, layout.np_wf_h);
+        // Glowing segmented stereo LED meter with GPU bloom, peak-hold, and IEC dB scale
+        let meter = render_glow_meter(
+            &self.meter_ballistics,
+            snap.meter.short_term_lufs,
+            layout.np_wf_h,
+        );
 
         let wf_row = div()
             .mt(px(layout.np_wf_mt))
@@ -363,7 +368,7 @@ impl LiveApp {
             .h(px(layout.np_wf_h))
             .flex()
             .items_center()
-            .gap(px(18.))
+            .gap(px(12.))
             .child(wf_area)
             .child(meter);
 
@@ -416,97 +421,4 @@ impl LiveApp {
                 )
             })
     }
-}
-
-fn render_output_meter(
-    reading: loudnorm_live::player::meter::MeterReading,
-    height: f32,
-) -> impl IntoElement {
-    let norm = |db: f32| -> f32 {
-        if !db.is_finite() {
-            0.0
-        } else {
-            ((db + 60.0) / 60.0).clamp(0.0, 1.0)
-        }
-    };
-    let bar_color = |db: f32| -> Hsla {
-        if db > -3.0 {
-            rgb(0xFF3D71).into()
-        } else if db > -14.0 {
-            rgb(0xFFB800).into()
-        } else {
-            neon_cyan()
-        }
-    };
-    let lh = norm(reading.peak_left_db);
-    let rh = norm(reading.peak_right_db);
-    let lufs_str = if reading.short_term_lufs.is_finite() {
-        format!("−{:.0}", reading.short_term_lufs.abs())
-    } else {
-        "−∞".to_owned()
-    };
-    let bar_h = (height - 20.0).max(40.0);
-
-    div()
-        .w(px(30.))
-        .h(px(height))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .w(px(22.))
-                .h(px(bar_h))
-                .flex()
-                .items_end()
-                .justify_between()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .w(px(9.))
-                        .h_full()
-                        .rounded(px(4.))
-                        .bg(bg_scope())
-                        .border_1()
-                        .border_color(border_subtle())
-                        .flex()
-                        .items_end()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w_full()
-                                .h(relative(lh))
-                                .bg(bar_color(reading.peak_left_db)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(9.))
-                        .h_full()
-                        .rounded(px(4.))
-                        .bg(bg_scope())
-                        .border_1()
-                        .border_color(border_subtle())
-                        .flex()
-                        .items_end()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w_full()
-                                .h(relative(rh))
-                                .bg(bar_color(reading.peak_right_db)),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .w(px(30.))
-                .flex()
-                .justify_center()
-                .font_features(tabular_nums())
-                .text_size(px(11.))
-                .text_color(text_dim())
-                .child(lufs_str),
-        )
 }

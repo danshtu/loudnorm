@@ -1,6 +1,7 @@
 //! Root GPUI window for Loudnorm Live (`04-live-ui-spec.md`).
 
 mod layout;
+mod meter_view;
 mod next_row;
 mod now_playing;
 mod popovers;
@@ -24,6 +25,7 @@ use crate::platform;
 use crate::theme::{
     bg_popover, bg_top, button_bg, button_hover, format_lufs_int, text_dim, text_primary, warn,
 };
+use crate::ui::meter_view::MeterBallistics;
 use crate::waveform_img::WaveformImageCache;
 
 const SUPPORTED_AUDIO_EXTS: &[&str] = &[
@@ -61,6 +63,7 @@ pub struct LiveApp {
     pub(crate) jump_hint_until: Option<Instant>,
     pub(crate) main_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) next_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) meter_ballistics: MeterBallistics,
 }
 
 impl LiveApp {
@@ -73,26 +76,32 @@ impl LiveApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
-        // 30 Hz UI tick: redraws ONLY while playing, previewing, importing, or when backend state changes (`04` §5).
+        // Smooth 60 Hz tick while playing/previewing (silky meter ballistics + playhead);
+        // zero idle redraws when stopped and meter has settled (`04` §5).
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(16))
                     .await;
                 ticks += 1;
                 let keep_going = this.update(cx, |app, cx| {
                     let changed = app.backend.poll();
                     // Refresh audio devices every ~2 s when a device was lost.
-                    if ticks.is_multiple_of(60) && app.backend.last_disconnected_main.is_some() {
+                    if ticks.is_multiple_of(120) && app.backend.last_disconnected_main.is_some() {
                         app.backend.refresh_devices();
                     }
                     let snap = app.backend.snapshot();
+                    app.meter_ballistics.update(snap.meter);
+                    let meter_decaying = app.meter_ballistics.hold_l_db > -59.5
+                        || app.meter_ballistics.hold_r_db > -59.5
+                        || app.meter_ballistics.display_l_db > -59.5
+                        || app.meter_ballistics.display_r_db > -59.5;
                     let hint_expired = app.jump_hint_until.is_some_and(|u| Instant::now() >= u);
                     if hint_expired {
                         app.jump_hint_until = None;
                     }
-                    let active_motion = snap.main_playing || snap.preview_playing;
+                    let active_motion = snap.main_playing || snap.preview_playing || meter_decaying;
                     if changed || active_motion || hint_expired {
                         cx.notify();
                     }
@@ -122,6 +131,7 @@ impl LiveApp {
             jump_hint_until: None,
             main_wf_bounds: Rc::new(RefCell::new(None)),
             next_wf_bounds: Rc::new(RefCell::new(None)),
+            meter_ballistics: MeterBallistics::default(),
         }
     }
 
