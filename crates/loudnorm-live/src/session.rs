@@ -369,7 +369,13 @@ pub fn reduce(state: &mut Session, intent: Intent) -> Vec<Effect> {
         }
 
         Intent::Jump(target) => {
-            if let Some(playing) = state.playing.as_mut() {
+            if let Some(playing) = state.playing.clone() {
+                let max_secs = state
+                    .sets
+                    .get(&playing.set_id)
+                    .and_then(|s| s.get(&playing.track_id))
+                    .and_then(|t| t.track.duration_ms)
+                    .map(|ms| (ms as f64) / 1000.0);
                 let to = match target {
                     JumpTo::Absolute(d) => d,
                     JumpTo::RelativeSecs(delta) => {
@@ -379,10 +385,17 @@ pub fn reduce(state: &mut Session, intent: Intent) -> Vec<Effect> {
                         } else {
                             delta
                         };
-                        Duration::from_secs_f64((cur + delta).max(0.0))
+                        let raw = (cur + delta).max(0.0);
+                        let clamped = match max_secs {
+                            Some(max) => raw.min(max),
+                            None => raw,
+                        };
+                        Duration::from_secs_f64(clamped)
                     }
                 };
-                playing.position = to;
+                if let Some(p) = state.playing.as_mut() {
+                    p.position = to;
+                }
                 // Rule 10: Jumping keeps follower.
                 effects.push(Effect::Player(Command::Jump { to }));
             }

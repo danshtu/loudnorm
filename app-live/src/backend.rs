@@ -72,6 +72,9 @@ pub struct LiveBackend {
     /// Maps pending imports to their `(SetId, TrackId)` so PCM + waveforms save to the right set.
     pending_imports: HashMap<TrackId, (SetId, PathBuf)>,
     pub last_disconnected_main: Option<(OutputId, String)>,
+    /// Timestamp of the last jump so rapid double-taps of `⌥←`/`⌥→` accumulate cleanly
+    /// before the audio thread updates `snapshot().main_position`.
+    last_jump_at: Option<Instant>,
 }
 
 impl LiveBackend {
@@ -207,6 +210,7 @@ impl LiveBackend {
             dirty_sets: HashMap::new(),
             pending_imports: HashMap::new(),
             last_disconnected_main: None,
+            last_jump_at: None,
         };
 
         // Preload 2s heads for ready tracks & kick off cache rebuilds for tracks missing from PCM cache.
@@ -216,7 +220,29 @@ impl LiveBackend {
 
     /// Dispatches one user/system [`Intent`] through the pure reducer and runs its [`Effect`]s.
     pub fn dispatch(&mut self, intent: Intent) {
+        let jump_settled = self
+            .last_jump_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(80));
+        if matches!(
+            intent,
+            Intent::Jump(loudnorm_live::types::JumpTo::RelativeSecs(_))
+        ) && jump_settled
+            && let Some(p) = self.session.playing.as_mut()
+        {
+            p.position = self.player.snapshot().main_position;
+        }
+        let is_jump = matches!(intent, Intent::Jump(_));
+        let clears_jump = matches!(
+            intent,
+            Intent::LaunchNext | Intent::PadKey(_) | Intent::Stop | Intent::FadeOut
+        );
+
         let effects = reduce(&mut self.session, intent);
+        if is_jump {
+            self.last_jump_at = Some(Instant::now());
+        } else if clears_jump {
+            self.last_jump_at = None;
+        }
         self.execute_effects(effects);
     }
 
@@ -464,8 +490,16 @@ impl LiveBackend {
             self.dispatch(Intent::Import(ev));
         }
 
-        // 3. Lower import worker count while playing (`03` §4.1).
+        // 3. Lower import worker count while playing (`03` §4.1) and keep session
+        //    playback position synced with the live audio clock for relative jumps (`⌥←`/`⌥→`).
         let snap = self.player.snapshot();
+        if self
+            .last_jump_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(80))
+            && let Some(p) = self.session.playing.as_mut()
+        {
+            p.position = snap.main_position;
+        }
         self.import_queue
             .set_playing(snap.main_playing && !snap.main_paused);
 

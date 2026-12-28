@@ -333,9 +333,12 @@ impl LiveApp {
         }
 
         // 2. Held-key filter across all OSes including X11 (`03` §7, D-57).
-        // Pure navigation arrow keys are exempt so users can smoothly scan a list/grid;
-        // launch, transport, and pad keys strictly block repeats.
-        let is_nav_arrow = matches!(key, "up" | "down" | "left" | "right");
+        // Unmodified navigation arrow keys are exempt so users can smoothly scan a list/grid;
+        // launch, transport, pad, and modified jump (`⌥←`/`⌥→`) keys strictly block repeats.
+        let is_nav_arrow = matches!(key, "up" | "down" | "left" | "right")
+            && !mods.alt
+            && !mods.control
+            && !mods.platform;
         if !is_nav_arrow && !self.held_keys.on_key_down(key, e.is_held) {
             return;
         }
