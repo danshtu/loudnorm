@@ -169,6 +169,54 @@ fn lerp3(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
     )
 }
 
+/// Device-pixel-exact LED ladder geometry so every segment, gap, and specular core
+/// rasterizes to the exact same physical pixel size (eliminates sub-pixel pitch aliasing
+/// with zero extra CPU/GPU overhead).
+#[derive(Debug, Clone, Copy)]
+struct LedLadderPx {
+    seg_count: usize,
+    seg_px: f32,
+    pitch_px: f32,
+    ladder_h_px: f32,
+    core_h_px: f32,
+    core_inset_y_px: f32,
+}
+
+fn quantize_led_ladder(avail_h_logical: f32, scale: f32) -> LedLadderPx {
+    let s = scale.max(1.0);
+    let avail_px = (avail_h_logical * s).floor().max(24.0 * s);
+
+    // Choose crisp integer physical-pixel LED + gap pitch:
+    // ~4.0 pt pitch on compact meters (< 85 pt), ~5.0 pt pitch on standard/tall meters.
+    let target_seg_pt = if avail_h_logical < 85.0 { 2.5 } else { 3.0 };
+    let target_gap_pt = if avail_h_logical < 85.0 { 1.5 } else { 2.0 };
+
+    let seg_px = (target_seg_pt * s).round().max(2.0);
+    let gap_px = (target_gap_pt * s).round().max(1.0);
+    let pitch_px = seg_px + gap_px;
+
+    let seg_count = (((avail_px + gap_px) / pitch_px).floor() as usize).clamp(10, 44);
+    let ladder_h_px = (seg_count as f32) * pitch_px - gap_px;
+
+    // Pick a specular diode core height that leaves an exact integer symmetric top/bottom inset.
+    let seg_i = seg_px as i32;
+    let mut core_i = ((seg_px * 0.42).round() as i32).clamp(1, (seg_i - 2).max(1));
+    if (seg_i - core_i) % 2 != 0 && core_i > 1 {
+        core_i -= 1;
+    }
+    let core_h_px = core_i as f32;
+    let core_inset_y_px = ((seg_i - core_i) / 2) as f32;
+
+    LedLadderPx {
+        seg_count,
+        seg_px,
+        pitch_px,
+        ladder_h_px,
+        core_h_px,
+        core_inset_y_px,
+    }
+}
+
 fn rgba_hsla((r, g, b): (f32, f32, f32), a: f32) -> Hsla {
     Rgba { r, g, b, a }.into()
 }
@@ -263,27 +311,43 @@ pub fn render_glow_meter(
                         ],
                     );
 
-                    let pad_x = 4.5f32;
-                    let pad_y = 4.0f32;
-                    let gap_lr = 4.0f32;
-                    let inner_w = (f32::from(bounds.size.width) - pad_x * 2.0 - gap_lr).max(6.0);
-                    let col_w = inner_w * 0.5;
-                    let inner_h = (f32::from(bounds.size.height) - pad_y * 2.0).max(24.0);
+                    let scale = window.scale_factor().max(1.0);
+                    let inv_scale = 1.0 / scale;
 
-                    // Pick crisp integer segment count (~5 px pitch: ~3.2 px LED + ~1.8 px gap)
-                    let seg_count = ((inner_h / 5.0).round() as usize).clamp(14, 36);
-                    let pitch = inner_h / (seg_count as f32);
-                    let seg_h = (pitch - 1.6).max(2.0);
+                    // Snap every coordinate & dimension to exact physical device pixels so every
+                    // LED segment, gap, and specular core has identical physical pixel height.
+                    let origin_x_px = (f32::from(bounds.origin.x) * scale).round();
+                    let origin_y_px = (f32::from(bounds.origin.y) * scale).round();
+                    let bounds_w_px = (f32::from(bounds.size.width) * scale).round();
+                    let bounds_h_px = (f32::from(bounds.size.height) * scale).round();
 
-                    let channels = [
-                        (f32::from(bounds.origin.x) + pad_x, l_norm, hl_norm),
-                        (
-                            f32::from(bounds.origin.x) + pad_x + col_w + gap_lr,
-                            r_norm,
-                            hr_norm,
-                        ),
-                    ];
-                    let bottom_y = f32::from(bounds.origin.y) + pad_y + inner_h;
+                    let pad_x_px = (4.5 * scale).round();
+                    let gap_lr_px = (4.0 * scale).round();
+                    let col_w_px = ((bounds_w_px - pad_x_px * 2.0 - gap_lr_px) * 0.5)
+                        .floor()
+                        .max((3.0 * scale).round());
+                    let total_cols_w_px = col_w_px * 2.0 + gap_lr_px;
+                    let left_x_px = origin_x_px + ((bounds_w_px - total_cols_w_px) * 0.5).floor();
+                    let right_x_px = left_x_px + col_w_px + gap_lr_px;
+
+                    let pad_y_logical = 4.0f32;
+                    let avail_h_logical =
+                        (f32::from(bounds.size.height) - pad_y_logical * 2.0).max(24.0);
+                    let ladder = quantize_led_ladder(avail_h_logical, scale);
+
+                    // Center the quantized ladder vertically inside the recessed chamber.
+                    let top_pad_px = ((bounds_h_px - ladder.ladder_h_px) * 0.5).floor();
+                    let bottom_y_px = origin_y_px + top_pad_px + ladder.ladder_h_px;
+
+                    let col_w = col_w_px * inv_scale;
+                    let seg_h = ladder.seg_px * inv_scale;
+                    let ladder_h = ladder.ladder_h_px * inv_scale;
+                    let bottom_y = bottom_y_px * inv_scale;
+                    let core_inset_x_px = (1.5 * scale).round();
+                    let core_w = (col_w_px - core_inset_x_px * 2.0).max(1.0) * inv_scale;
+                    let core_h = ladder.core_h_px * inv_scale;
+
+                    let channels = [(left_x_px, l_norm, hl_norm), (right_x_px, r_norm, hr_norm)];
 
                     // 2. Spatially-local zoned Gaussian bloom: each phosphor band emits only its
                     //    own colour where those LEDs physically sit (cyan stays cyan at the base,
@@ -295,15 +359,16 @@ pub fn render_glow_meter(
                         (0.86, 1.00, 0.94), // coral peak
                     ];
 
-                    for &(col_x, level, hold) in &channels {
+                    for &(col_x_px, level, hold) in &channels {
+                        let col_x = col_x_px * inv_scale;
                         if level > 0.02 {
                             for &(z_lo, z_hi, sample_norm) in &ZONES {
                                 if level <= z_lo {
                                     break;
                                 }
                                 let z_top = level.min(z_hi);
-                                let z_h = ((z_top - z_lo) * inner_h).max(seg_h * 0.8);
-                                let z_y = bottom_y - z_top * inner_h;
+                                let z_h = ((z_top - z_lo) * ladder_h).max(seg_h * 0.8);
+                                let z_y = bottom_y - z_top * ladder_h;
                                 let z_bounds = Bounds::new(
                                     point(px(col_x), px(z_y)),
                                     size(px(col_w), px(z_h)),
@@ -336,6 +401,7 @@ pub fn render_glow_meter(
                         }
 
                         // 3. Draw every micro-LED segment (unlit dark-tinted phosphor vs lit diode)
+                        let seg_count = ladder.seg_count;
                         let lit_segs = (level * (seg_count as f32)).round() as usize;
                         let hold_idx = if hold > 0.02 {
                             Some(
@@ -350,10 +416,19 @@ pub fn render_glow_meter(
                         for s in 0..seg_count {
                             let seg_norm = (s as f32 + 0.5) / (seg_count as f32);
                             let col = segment_rgb(seg_norm);
-                            let y = bottom_y - ((s + 1) as f32) * pitch + (pitch - seg_h) * 0.5;
+                            let seg_top_px =
+                                bottom_y_px - (s as f32) * ladder.pitch_px - ladder.seg_px;
+                            let y = seg_top_px * inv_scale;
                             let seg_rect =
                                 Bounds::new(point(px(col_x), px(y)), size(px(col_w), px(seg_h)));
-                            let radius = Corners::all(px(1.2));
+                            let radius = Corners::all(px(1.0));
+                            let core_rect = Bounds::new(
+                                point(
+                                    px((col_x_px + core_inset_x_px) * inv_scale),
+                                    px((seg_top_px + ladder.core_inset_y_px) * inv_scale),
+                                ),
+                                size(px(core_w), px(core_h)),
+                            );
 
                             let is_lit = s < lit_segs;
                             let is_hold = hold_idx == Some(s);
@@ -379,11 +454,7 @@ pub fn render_glow_meter(
                                     border_color: Hsla::transparent_black(),
                                     border_style: BorderStyle::Solid,
                                 });
-                                let core = Bounds::new(
-                                    point(px(col_x + 1.5), px(y + seg_h * 0.25)),
-                                    size(px((col_w - 3.0).max(1.0)), px((seg_h * 0.5).max(1.0))),
-                                );
-                                window.paint_quad(fill(core, rgba(0xFFFFFFCC)));
+                                window.paint_quad(fill(core_rect, rgba(0xFFFFFFCC)));
                             } else if is_lit {
                                 // Subtle local halo on the active crest segment(s)
                                 let near_crest = lit_segs > 0 && s + 2 >= lit_segs;
@@ -409,11 +480,7 @@ pub fn render_glow_meter(
                                     border_style: BorderStyle::Solid,
                                 });
                                 // Subtle specular diode core highlight along each lit LED
-                                let core = Bounds::new(
-                                    point(px(col_x + 1.5), px(y + seg_h * 0.28)),
-                                    size(px((col_w - 3.0).max(1.0)), px((seg_h * 0.40).max(1.0))),
-                                );
-                                window.paint_quad(fill(core, rgba(0xFFFFFF38)));
+                                window.paint_quad(fill(core_rect, rgba(0xFFFFFF38)));
                             } else {
                                 // Unlit smoked-glass phosphor cavity
                                 window.paint_quad(PaintQuad {
@@ -526,5 +593,23 @@ mod tests {
         });
         assert_eq!(b.hold_l_db, -6.0);
         assert_eq!(b.hold_r_db, -12.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn led_ladder_snaps_every_segment_and_gap_to_exact_device_pixels() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            for avail_h in [60.0f32, 92.0, 138.0, 175.0] {
+                let l = quantize_led_ladder(avail_h, scale);
+                let gap_px = l.pitch_px - l.seg_px;
+                assert_eq!(l.seg_px.fract(), 0.0);
+                assert_eq!(gap_px.fract(), 0.0);
+                assert!(gap_px >= 1.0);
+                assert_eq!(l.core_h_px.fract(), 0.0);
+                assert_eq!(l.core_inset_y_px.fract(), 0.0);
+                assert_eq!(l.core_inset_y_px * 2.0 + l.core_h_px, l.seg_px);
+                assert!(l.ladder_h_px <= (avail_h * scale).floor() + 0.001);
+                assert!(l.seg_count >= 10);
+            }
+        }
     }
 }
