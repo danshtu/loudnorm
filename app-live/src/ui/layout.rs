@@ -174,7 +174,7 @@ impl LayoutMetrics {
     /// Quantized physical pixel dimensions for the main Now Playing waveform `RenderImage`.
     #[must_use]
     pub fn main_wf_img_size(&self) -> (u32, u32) {
-        let logical_w = (self.viewport_w - self.side_pad * 2.0 - 70.0).max(200.0);
+        let logical_w = (self.viewport_w - self.side_pad * 2.0 - 78.0).max(200.0);
         (
             quantize_px(logical_w * self.scale, 64).clamp(256, 4096),
             quantize_px(self.np_wf_h * self.scale, 16).clamp(64, 512),

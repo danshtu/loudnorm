@@ -191,16 +191,6 @@ pub fn render_glow_meter(
     } else {
         format!("{short_term_lufs:+.1}")
     };
-    let peak_max = ballistics.display_l_db.max(ballistics.display_r_db);
-    let bezel_border = if peak_max > -3.0 {
-        rgba(0xFF2A5F66)
-    } else if peak_max > -12.0 {
-        rgba(0xFFB80038)
-    } else if peak_max > -55.0 {
-        rgba(0x00E5FF2E)
-    } else {
-        rgba(0xFFFFFF18)
-    };
     let lufs_color: Hsla = if !short_term_lufs.is_finite() {
         text_dim()
     } else if short_term_lufs > -10.0 {
@@ -238,39 +228,49 @@ pub fn render_glow_meter(
         );
     }
 
-    // Recessed glass twin LED chamber painted on GPU canvas with real bloom shadows
+    // Fixed dark anodized-metal / smoked-glass twin LED chamber (bezel never flashes colour;
+    // instead, each lit LED zone radiates its own localized colour bloom through the glass).
     let led_chamber = div()
-        .w(px(34.))
+        .w(px(36.))
         .h(px(meter_h))
         .rounded(px(7.))
-        .bg(rgb(0x06070B))
+        .bg(rgb(0x050609))
         .border_1()
-        .border_color(bezel_border)
+        .border_color(rgba(0xFFFFFF1A))
         .child(
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    // 1. Recessed hardware glass inset shadow
+                    // 1. Recessed machined glass inset shadow (stays constant like real hardware)
                     window.paint_inset_shadows(
                         bounds,
                         Corners::all(px(6.)),
-                        &[BoxShadow {
-                            color: rgba(0x000000CC).into(),
-                            offset: point(px(0.), px(2.)),
-                            blur_radius: px(6.),
-                            spread_radius: px(1.),
-                            inset: true,
-                        }],
+                        &[
+                            BoxShadow {
+                                color: rgba(0x000000D8).into(),
+                                offset: point(px(0.), px(2.)),
+                                blur_radius: px(7.),
+                                spread_radius: px(1.),
+                                inset: true,
+                            },
+                            BoxShadow {
+                                color: rgba(0x00000080).into(),
+                                offset: point(px(0.), px(-1.)),
+                                blur_radius: px(3.),
+                                spread_radius: px(0.),
+                                inset: true,
+                            },
+                        ],
                     );
 
-                    let pad_x = 4.0f32;
+                    let pad_x = 4.5f32;
                     let pad_y = 4.0f32;
                     let gap_lr = 4.0f32;
                     let inner_w = (f32::from(bounds.size.width) - pad_x * 2.0 - gap_lr).max(6.0);
                     let col_w = inner_w * 0.5;
                     let inner_h = (f32::from(bounds.size.height) - pad_y * 2.0).max(24.0);
 
-                    // Pick crisp integer segment count (~5 px pitch: 3 px LED + 2 px gap)
+                    // Pick crisp integer segment count (~5 px pitch: ~3.2 px LED + ~1.8 px gap)
                     let seg_count = ((inner_h / 5.0).round() as usize).clamp(14, 36);
                     let pitch = inner_h / (seg_count as f32);
                     let seg_h = (pitch - 1.6).max(2.0);
@@ -285,41 +285,57 @@ pub fn render_glow_meter(
                     ];
                     let bottom_y = f32::from(bounds.origin.y) + pad_y + inner_h;
 
-                    // 2. Ambient vertical bloom behind each channel's lit bar (real Metal Gaussian blur!)
+                    // 2. Spatially-local zoned Gaussian bloom: each phosphor band emits only its
+                    //    own colour where those LEDs physically sit (cyan stays cyan at the base,
+                    //    gold only glows in the upper band, coral only blooms at the red ceiling).
+                    const ZONES: [(f32, f32, f32); 4] = [
+                        (0.00, 0.36, 0.18), // cyan base
+                        (0.36, 0.64, 0.50), // mint mid
+                        (0.64, 0.86, 0.76), // gold upper
+                        (0.86, 1.00, 0.94), // coral peak
+                    ];
+
                     for &(col_x, level, hold) in &channels {
                         if level > 0.02 {
-                            let lit_h = (level * inner_h).max(seg_h);
-                            let lit_bounds = Bounds::new(
-                                point(px(col_x), px(bottom_y - lit_h)),
-                                size(px(col_w), px(lit_h)),
-                            );
-                            let top_rgb = segment_rgb(level);
-                            let bloom_intensity = 0.24 + 0.26 * level;
-                            window.paint_drop_shadows(
-                                lit_bounds,
-                                Corners::all(px(2.)),
-                                &[
-                                    // Wide soft neon aura
-                                    BoxShadow {
-                                        color: rgba_hsla(top_rgb, bloom_intensity * 0.55),
-                                        offset: point(px(0.), px(0.)),
-                                        blur_radius: px(14.),
-                                        spread_radius: px(2.),
-                                        inset: false,
-                                    },
-                                    // Tight energetic inner bloom
-                                    BoxShadow {
-                                        color: rgba_hsla(top_rgb, bloom_intensity * 0.90),
-                                        offset: point(px(0.), px(0.)),
-                                        blur_radius: px(5.),
-                                        spread_radius: px(0.5),
-                                        inset: false,
-                                    },
-                                ],
-                            );
+                            for &(z_lo, z_hi, sample_norm) in &ZONES {
+                                if level <= z_lo {
+                                    break;
+                                }
+                                let z_top = level.min(z_hi);
+                                let z_h = ((z_top - z_lo) * inner_h).max(seg_h * 0.8);
+                                let z_y = bottom_y - z_top * inner_h;
+                                let z_bounds = Bounds::new(
+                                    point(px(col_x), px(z_y)),
+                                    size(px(col_w), px(z_h)),
+                                );
+                                let z_rgb = segment_rgb(sample_norm);
+                                let z_intensity = 0.22 + 0.18 * sample_norm;
+                                window.paint_drop_shadows(
+                                    z_bounds,
+                                    Corners::all(px(2.)),
+                                    &[
+                                        // Soft localized diffusion inside the smoked glass
+                                        BoxShadow {
+                                            color: rgba_hsla(z_rgb, z_intensity * 0.50),
+                                            offset: point(px(0.), px(0.)),
+                                            blur_radius: px(10.),
+                                            spread_radius: px(0.5),
+                                            inset: false,
+                                        },
+                                        // Tight phosphor halo hugging the LED column
+                                        BoxShadow {
+                                            color: rgba_hsla(z_rgb, z_intensity * 0.85),
+                                            offset: point(px(0.), px(0.)),
+                                            blur_radius: px(4.),
+                                            spread_radius: px(0.),
+                                            inset: false,
+                                        },
+                                    ],
+                                );
+                            }
                         }
 
-                        // 3. Draw every micro-LED segment (unlit dark-tinted phosphor vs glowing lit diode)
+                        // 3. Draw every micro-LED segment (unlit dark-tinted phosphor vs lit diode)
                         let lit_segs = (level * (seg_count as f32)).round() as usize;
                         let hold_idx = if hold > 0.02 {
                             Some(
@@ -343,15 +359,15 @@ pub fn render_glow_meter(
                             let is_hold = hold_idx == Some(s);
 
                             if is_hold {
-                                // Floating peak-hold LED with dedicated bloom + bright core
+                                // Floating peak-hold LED with localized bloom + white-hot core
                                 window.paint_drop_shadows(
                                     seg_rect,
                                     radius,
                                     &[BoxShadow {
-                                        color: rgba_hsla(col, 0.85),
+                                        color: rgba_hsla(col, 0.78),
                                         offset: point(px(0.), px(0.)),
-                                        blur_radius: px(7.),
-                                        spread_radius: px(1.),
+                                        blur_radius: px(6.),
+                                        spread_radius: px(0.5),
                                         inset: false,
                                     }],
                                 );
@@ -363,22 +379,22 @@ pub fn render_glow_meter(
                                     border_color: Hsla::transparent_black(),
                                     border_style: BorderStyle::Solid,
                                 });
-                                // White-hot laser center on peak-hold LED
                                 let core = Bounds::new(
                                     point(px(col_x + 1.5), px(y + seg_h * 0.25)),
                                     size(px((col_w - 3.0).max(1.0)), px((seg_h * 0.5).max(1.0))),
                                 );
                                 window.paint_quad(fill(core, rgba(0xFFFFFFCC)));
                             } else if is_lit {
-                                // Extra crisp glow on the hot upper segments
-                                if seg_norm > 0.62 {
+                                // Subtle local halo on the active crest segment(s)
+                                let near_crest = lit_segs > 0 && s + 2 >= lit_segs;
+                                if near_crest || seg_norm > 0.72 {
                                     window.paint_drop_shadows(
                                         seg_rect,
                                         radius,
                                         &[BoxShadow {
-                                            color: rgba_hsla(col, 0.55),
+                                            color: rgba_hsla(col, 0.45),
                                             offset: point(px(0.), px(0.)),
-                                            blur_radius: px(4.5),
+                                            blur_radius: px(3.5),
                                             spread_radius: px(0.),
                                             inset: false,
                                         }],
@@ -387,7 +403,7 @@ pub fn render_glow_meter(
                                 window.paint_quad(PaintQuad {
                                     bounds: seg_rect,
                                     corner_radii: radius,
-                                    background: rgba_hsla(col, 0.96).into(),
+                                    background: rgba_hsla(col, 0.94).into(),
                                     border_widths: Edges::default(),
                                     border_color: Hsla::transparent_black(),
                                     border_style: BorderStyle::Solid,
@@ -395,15 +411,15 @@ pub fn render_glow_meter(
                                 // Subtle specular diode core highlight along each lit LED
                                 let core = Bounds::new(
                                     point(px(col_x + 1.5), px(y + seg_h * 0.28)),
-                                    size(px((col_w - 3.0).max(1.0)), px((seg_h * 0.42).max(1.0))),
+                                    size(px((col_w - 3.0).max(1.0)), px((seg_h * 0.40).max(1.0))),
                                 );
-                                window.paint_quad(fill(core, rgba(0xFFFFFF44)));
+                                window.paint_quad(fill(core, rgba(0xFFFFFF38)));
                             } else {
-                                // Unlit dark-glass phosphor slot
+                                // Unlit smoked-glass phosphor cavity
                                 window.paint_quad(PaintQuad {
                                     bounds: seg_rect,
                                     corner_radii: radius,
-                                    background: rgba_hsla(col, 0.08).into(),
+                                    background: rgba_hsla(col, 0.07).into(),
                                     border_widths: Edges::default(),
                                     border_color: Hsla::transparent_black(),
                                     border_style: BorderStyle::Solid,
@@ -412,19 +428,19 @@ pub fn render_glow_meter(
                         }
                     }
 
-                    // 4. Subtle vertical glass reflection sheen inside the chamber bezel
+                    // 4. Subtle smoked-glass surface reflection along the left inside edge
                     let glass_sheen = Bounds::new(
                         point(bounds.origin.x + px(2.), bounds.origin.y + px(3.)),
                         size(px(1.5), (bounds.size.height - px(6.)).max(px(0.))),
                     );
-                    window.paint_quad(fill(glass_sheen, rgba(0xFFFFFF0E)));
+                    window.paint_quad(fill(glass_sheen, rgba(0xFFFFFF0D)));
                 },
             )
             .size_full(),
         );
 
     div()
-        .w(px(58.))
+        .w(px(66.))
         .h(px(height))
         .flex_shrink_0()
         .flex()
@@ -435,26 +451,38 @@ pub fn render_glow_meter(
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(3.))
                 .child(scale_col)
                 .child(led_chamber),
         )
         .child(
             div()
-                .w(px(46.))
+                .w(px(66.))
                 .h(px(footer_h))
                 .rounded(px(5.))
                 .bg(bg_scope())
                 .border_1()
                 .border_color(border_subtle())
+                .px(px(4.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_features(tabular_nums())
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(lufs_color)
-                .child(lufs_str),
+                .gap(px(3.))
+                .child(
+                    div()
+                        .font_features(tabular_nums())
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(lufs_color)
+                        .child(lufs_str),
+                )
+                .child(
+                    div()
+                        .text_size(px(7.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_dim())
+                        .child("LUFS"),
+                ),
         )
 }
 
