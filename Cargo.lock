@@ -4334,21 +4334,16 @@ dependencies = [
 name = "loudnorm-app"
 version = "0.1.0"
 dependencies = [
- "block2 0.6.2",
  "directories",
  "dunce",
  "gpui",
  "gpui-kit",
+ "image",
  "log",
  "loudnorm-core",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-user-notifications",
- "raw-window-handle",
+ "loudnorm-live",
+ "smallvec",
  "tokio",
- "url",
- "wayland-client",
- "x11rb",
 ]
 
 [[package]]
@@ -4393,22 +4388,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "loudnorm-live-app"
-version = "0.1.0"
-dependencies = [
- "directories",
- "dunce",
- "gpui",
- "gpui-kit",
- "image",
- "log",
- "loudnorm-core",
- "loudnorm-live",
- "smallvec",
- "tokio",
 ]
 
 [[package]]

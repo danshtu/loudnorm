@@ -33,7 +33,6 @@ exceptions = [
     { crate = "loudnorm-core", allow = ["LicenseRef-Loudnorm-Proprietary"] },
     { crate = "loudnorm-live", allow = ["LicenseRef-Loudnorm-Proprietary"] },
     { crate = "loudnorm-app", allow = ["LicenseRef-Loudnorm-Proprietary"] },
-    { crate = "loudnorm-live-app", allow = ["LicenseRef-Loudnorm-Proprietary"] },
     { crate = "xtask", allow = ["LicenseRef-Loudnorm-Proprietary"] },
 ]
 

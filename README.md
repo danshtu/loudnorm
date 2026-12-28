@@ -1,10 +1,8 @@
-# Loudnorm
+# Loudnorm Live
 
-A small desktop app for Windows, macOS, and Linux that normalizes audio files to a consistent loudness (EBU R128, two-pass FFmpeg `loudnorm`). Drop files on the window; get normalized copies saved next to the originals.
+A native desktop audio launcher, leveler, and waveform guide for live events (macOS, Linux, Windows). Every song plays at your chosen house loudness (EBU R128), with instant launch, smooth crossfades, seamless Continue chains, glowing stereo LED metering, and self-contained `.loudnormset` sets.
 
-**Being replaced by Loudnorm Live**, a player for live events in which every song leaves at the same loudness. Start with [`docs/02-live-player-brief.md`](docs/02-live-player-brief.md).
-
-**Stack:** Rust · GPUI (gpui + gpui-kit) · bundled, pinned LGPL FFmpeg 9.1.
+**Stack:** Rust · GPUI (`gpui` 0.3 + `gpui-kit` 1.0) · `cpal` · `ebur128` · `rubato` · bundled, pinned LGPL FFmpeg 9.1.
 
 ## Branches
 
@@ -30,7 +28,9 @@ Phase work lands on `dev` (integration) after its gate passes and an independent
 
 ## Build
 
-```
-cargo nextest run          # tests
-cargo xtask <cmd>          # fetch-engine | verify-engine | gen-fixtures
+```sh
+cargo nextest run                      # full workspace test suite
+cargo run -p loudnorm-app              # run Loudnorm Live in dev mode
+app/scripts/package-macos-local.sh     # build Loudnorm Live.app and .dmg on macOS
+cargo xtask <cmd>                      # fetch-engine | verify-engine | gen-fixtures
 ```
