@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_live::settings::ViewMode;
@@ -59,7 +60,7 @@ pub struct LiveApp {
     pub(crate) wf_cache: WaveformImageCache,
     pub(crate) held_keys: HeldKeyGuard,
     pub(crate) open_popover: Option<OpenPopover>,
-    pub(crate) rename_buffer: String,
+    pub(crate) rename_input: Entity<InputState>,
     pub(crate) jump_hint_until: Option<Instant>,
     pub(crate) main_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) next_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
@@ -80,9 +81,27 @@ impl LiveApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Enter name…"));
+        cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && matches!(this.open_popover, Some(OpenPopover::Rename { .. }))
+                {
+                    this.commit_rename(cx);
+                    this.focus_root(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.focus_root(window, cx);
+                if !matches!(this.open_popover, Some(OpenPopover::Rename { .. })) {
+                    this.focus_root(window, cx);
+                }
             } else {
                 this.held_keys.clear();
             }
@@ -143,7 +162,7 @@ impl LiveApp {
             wf_cache: WaveformImageCache::default(),
             held_keys: HeldKeyGuard::default(),
             open_popover: None,
-            rename_buffer: String::new(),
+            rename_input,
             jump_hint_until: None,
             main_wf_bounds: Rc::new(RefCell::new(None)),
             next_wf_bounds: Rc::new(RefCell::new(None)),
@@ -219,24 +238,36 @@ impl LiveApp {
         self.open_popover = None;
     }
 
-    pub fn start_rename_set(&mut self) {
+    pub fn start_rename_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cur_name = self
             .backend
             .session
             .current_set()
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "Untitled set".into());
-        self.rename_buffer = cur_name;
-        self.open_popover = Some(OpenPopover::Rename {
-            target: RenameTarget::Set,
+        self.start_rename(RenameTarget::Set, cur_name, window, cx);
+    }
+
+    pub fn start_rename(
+        &mut self,
+        target: RenameTarget,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_popover = Some(OpenPopover::Rename { target });
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value(initial, window, cx);
+            input.focus(window, cx);
+            input.select_all(window, cx);
         });
     }
 
-    pub fn commit_rename(&mut self) {
+    pub fn commit_rename(&mut self, cx: &App) {
         let Some(OpenPopover::Rename { target }) = self.open_popover.take() else {
             return;
         };
-        let name = self.rename_buffer.trim().to_owned();
+        let name = self.rename_input.read(cx).value().trim().to_owned();
         match target {
             RenameTarget::Set => {
                 let final_name = if name.is_empty() {
@@ -259,15 +290,15 @@ impl LiveApp {
         cx.notify();
     }
 
-    pub fn trigger_new_set(&mut self, cx: &mut Context<Self>) {
+    pub fn trigger_new_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.dispatch(Intent::NewSet);
-        self.start_rename_set();
+        self.start_rename_set(window, cx);
         cx.notify();
     }
 
-    pub fn trigger_duplicate_set(&mut self, cx: &mut Context<Self>) {
+    pub fn trigger_duplicate_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.dispatch(Intent::DuplicateSet);
-        self.start_rename_set();
+        self.start_rename_set(window, cx);
         cx.notify();
     }
 
@@ -348,7 +379,9 @@ impl LiveApp {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
 
-        // 1. Inline rename text input captures typing (`02` §4.2, `04` §5).
+        // 1. Native `Input` handles all text editing (Cmd+A, arrows, selection, copy/paste,
+        //    word jump, IME, Return submit) while Rename is open (`02` §4.2, `04` §5).
+        //    Only Esc (cancel) and ⇧Esc (emergency stop, `04` §6) are intercepted here.
         if matches!(self.open_popover, Some(OpenPopover::Rename { .. })) {
             if key == "escape" {
                 if mods.shift {
@@ -356,27 +389,8 @@ impl LiveApp {
                     self.backend.dispatch(Intent::Stop);
                 } else {
                     self.close_popovers();
+                    self.focus_root(window, cx);
                 }
-                cx.notify();
-                return;
-            }
-            if key == "enter" {
-                self.commit_rename();
-                cx.notify();
-                return;
-            }
-            if key == "backspace" {
-                self.rename_buffer.pop();
-                cx.notify();
-                return;
-            }
-            if let Some(ref ch) = e.keystroke.key_char
-                && !mods.control
-                && !mods.platform
-                && !mods.alt
-                && ch.chars().all(|c| !c.is_control())
-            {
-                self.rename_buffer.push_str(ch);
                 cx.notify();
             }
             return;
@@ -424,11 +438,11 @@ impl LiveApp {
                     return;
                 }
                 "n" => {
-                    self.trigger_new_set(cx);
+                    self.trigger_new_set(window, cx);
                     return;
                 }
                 "d" => {
-                    self.trigger_duplicate_set(cx);
+                    self.trigger_duplicate_set(window, cx);
                     return;
                 }
                 "o" => {
@@ -768,7 +782,8 @@ impl LiveApp {
 
 impl Render for LiveApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if window.is_window_active() && !self.focus.is_focused(window) {
+        let renaming = matches!(self.open_popover, Some(OpenPopover::Rename { .. }));
+        if window.is_window_active() && !renaming && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
 
@@ -809,7 +824,9 @@ impl Render for LiveApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.focus_root(window, cx);
+                    if !matches!(this.open_popover, Some(OpenPopover::Rename { .. })) {
+                        this.focus_root(window, cx);
+                    }
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

@@ -1,6 +1,7 @@
 //! Popovers (`04` §4): Set switcher menu (372 px), Settings popover (348 px),
 //! Output device picker, Song right-click context menu, and inline rename overlay.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use loudnorm_live::set::resolve_track_path;
@@ -292,9 +293,9 @@ impl LiveApp {
                         } else {
                             "Ctrl+N"
                         },
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.backend.dispatch(Intent::NewSet);
-                            this.start_rename_set();
+                            this.start_rename_set(window, cx);
                             cx.notify();
                         }),
                     ))
@@ -306,9 +307,9 @@ impl LiveApp {
                         } else {
                             "Ctrl+D"
                         },
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.backend.dispatch(Intent::DuplicateSet);
-                            this.start_rename_set();
+                            this.start_rename_set(window, cx);
                             cx.notify();
                         }),
                     ))
@@ -333,8 +334,8 @@ impl LiveApp {
                         "set-rename",
                         "Rename",
                         "",
-                        cx.listener(|this, _, _, cx| {
-                            this.start_rename_set();
+                        cx.listener(|this, _, window, cx| {
+                            this.start_rename_set(window, cx);
                             cx.notify();
                         }),
                     ))
@@ -917,11 +918,13 @@ impl LiveApp {
                 "ctx-rename",
                 "Rename",
                 "",
-                cx.listener(move |this, _, _, cx| {
-                    this.rename_buffer = track_name.clone();
-                    this.open_popover = Some(OpenPopover::Rename {
-                        target: RenameTarget::Track(tid_ren.clone()),
-                    });
+                cx.listener(move |this, _, window, cx| {
+                    this.start_rename(
+                        RenameTarget::Track(tid_ren.clone()),
+                        track_name.clone(),
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 }),
             ))
@@ -1011,12 +1014,10 @@ impl LiveApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let heading = match target {
-            RenameTarget::Set => "Rename set (type name, press Return to save, Esc to cancel)",
-            RenameTarget::Track(_) => {
-                "Rename track (type name, press Return to save, Esc to cancel)"
-            }
+            RenameTarget::Set => "Rename set",
+            RenameTarget::Track(_) => "Rename track",
         };
-        let buf = self.rename_buffer.clone();
+        let input = Input::new(&self.rename_input).cleanable(true);
         div()
             .id("rename-dialog")
             .absolute()
@@ -1035,61 +1036,62 @@ impl LiveApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(text_popover())
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
                     .child(heading),
             )
-            .child(
-                div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .bg(rgba(0x00000044))
-                    .border_1()
-                    .border_color(rgba(0x7CC4FFAA))
-                    .text_size(px(14.))
-                    .text_color(text_primary())
-                    .child(format!("{buf}|")),
-            )
+            .child(input)
             .child(
                 div()
                     .flex()
-                    .justify_end()
-                    .gap(px(8.))
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .id("rename-cancel")
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(7.))
-                            .bg(button_bg())
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_popovers();
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
-                            .child("Cancel"),
+                            .text_size(px(11.))
+                            .text_color(text_dim())
+                            .child("Return to save · Esc to cancel"),
                     )
                     .child(
                         div()
-                            .id("rename-ok")
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(7.))
-                            .bg(segment_selected())
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit_rename();
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
-                            .child("Save"),
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .id("rename-cancel")
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(7.))
+                                    .bg(button_bg())
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(text_primary())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_popovers();
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            )
+                            .child(
+                                div()
+                                    .id("rename-ok")
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(7.))
+                                    .bg(segment_selected())
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.commit_rename(cx);
+                                        this.focus_root(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Save"),
+                            ),
                     ),
             )
     }

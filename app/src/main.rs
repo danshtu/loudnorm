@@ -14,7 +14,7 @@ mod waveform_img;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 use loudnorm_live::types::Intent;
 
@@ -66,6 +66,7 @@ fn main() {
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
         drop_fix::install(cx).detach();
         cx.set_app_identity(platform::IDENTIFIER, platform::APP_NAME);
 
@@ -168,8 +169,8 @@ fn open_main_window(backend: LiveBackend, exit_after: Option<u64>, started: Inst
             cx.on_action(move |_: &NewSetAction, cx| {
                 let v = v_new.clone();
                 cx.defer(move |cx| {
-                    let _ = handle.update(cx, |_, _, cx| {
-                        v.update(cx, |this, cx| this.trigger_new_set(cx));
+                    let _ = handle.update(cx, |_, window, cx| {
+                        v.update(cx, |this, cx| this.trigger_new_set(window, cx));
                     });
                 });
             });
@@ -177,8 +178,8 @@ fn open_main_window(backend: LiveBackend, exit_after: Option<u64>, started: Inst
             cx.on_action(move |_: &DuplicateSetAction, cx| {
                 let v = v_dup.clone();
                 cx.defer(move |cx| {
-                    let _ = handle.update(cx, |_, _, cx| {
-                        v.update(cx, |this, cx| this.trigger_duplicate_set(cx));
+                    let _ = handle.update(cx, |_, window, cx| {
+                        v.update(cx, |this, cx| this.trigger_duplicate_set(window, cx));
                     });
                 });
             });
