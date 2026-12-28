@@ -13,6 +13,7 @@ workspace = true
 cpal = "=0.18.2"
 directories = "6.0.0"
 ebur128 = "0.1.11"
+fs4 = "1.1.0"
 loudnorm-core = { path = "../loudnorm-core" }
 rtrb = "0.4.1"
 rubato = "5.1.1"

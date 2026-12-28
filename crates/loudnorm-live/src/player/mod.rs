@@ -90,8 +90,14 @@ pub struct PlayerCore<O: Output> {
     fade_in: bool,
     next_tag: VoiceTag,
     tag_to_track: HashMap<VoiceTag, TrackId>,
-    /// Current foreground main track (used by `Command::Jump` to reopen at new position).
+    /// Current foreground main track (used by `Command::Jump` and disconnect recovery).
     current_main: Option<(TrackId, PcmRef, f32)>,
+    /// Saved paused position when the main output disconnects or switches (`03` §3.4 rule 3).
+    /// Playback stays silent until an explicit `Command::Resume`, which rebuilds the voice here.
+    paused_recovery_pos: Option<Duration>,
+    /// Atomic mirror of `paused_recovery_pos` (in ms, or `u64::MAX` when none) so
+    /// [`PlayerHandle::snapshot`] keeps the playhead frozen at the paused position.
+    paused_recovery_ms: Arc<AtomicU64>,
     /// Staged follower metadata so `Continued` updates `current_main` cleanly.
     staged_follower: Option<(TrackId, PcmRef, f32)>,
     /// First 2 s of ready pads kept in memory (`03` §3.2).
@@ -122,6 +128,8 @@ impl<O: Output> PlayerCore<O> {
             next_tag: 1,
             tag_to_track: HashMap::new(),
             current_main: None,
+            paused_recovery_pos: None,
+            paused_recovery_ms: Arc::new(AtomicU64::new(u64::MAX)),
             staged_follower: None,
             preloaded_heads: HashMap::new(),
             sync_reader: false,
@@ -165,6 +173,12 @@ impl<O: Output> PlayerCore<O> {
         self.preloaded_heads.retain(|k, _| keep.contains(k));
     }
 
+    fn set_paused_recovery(&mut self, pos: Option<Duration>) {
+        self.paused_recovery_pos = pos;
+        let ms = pos.map_or(u64::MAX, |d| d.as_millis() as u64);
+        self.paused_recovery_ms.store(ms, Ordering::Relaxed);
+    }
+
     /// Reads the current lock-free UI snapshot.
     #[must_use]
     pub fn snapshot(&self) -> PlayerSnapshot {
@@ -172,10 +186,20 @@ impl<O: Output> PlayerCore<O> {
         let prev_sr = self.preview_sample_rate.load(Ordering::Relaxed).max(1);
         let main_frames = self.main_atomics.position_frames.load(Ordering::Relaxed);
         let prev_frames = self.preview_atomics.position_frames.load(Ordering::Relaxed);
+        let recovery_ms = self.paused_recovery_ms.load(Ordering::Relaxed);
+        let (main_position, main_playing, main_paused) = if recovery_ms != u64::MAX {
+            (Duration::from_millis(recovery_ms), true, true)
+        } else {
+            (
+                Duration::from_secs_f64((main_frames as f64) / (main_sr as f64)),
+                self.main_atomics.playing.load(Ordering::Relaxed),
+                self.main_atomics.paused.load(Ordering::Relaxed),
+            )
+        };
         PlayerSnapshot {
-            main_position: Duration::from_secs_f64((main_frames as f64) / (main_sr as f64)),
-            main_playing: self.main_atomics.playing.load(Ordering::Relaxed),
-            main_paused: self.main_atomics.paused.load(Ordering::Relaxed),
+            main_position,
+            main_playing,
+            main_paused,
             preview_position: Duration::from_secs_f64((prev_frames as f64) / (prev_sr as f64)),
             preview_playing: self.preview_atomics.playing.load(Ordering::Relaxed),
             meter: self.meter_atomics.load(),
@@ -194,10 +218,21 @@ impl<O: Output> PlayerCore<O> {
                     (Some(m), Some(p)) if m == &p => None,
                     (_, p) => p,
                 };
-                if main != self.main_id {
+                if main != self.main_id || (main.is_some() && self.main_slot.is_none()) {
+                    // If switching away from an active stream while a track is loaded, preserve
+                    // its position and stay paused until the user explicitly resumes (`03` §3.4).
+                    if self.main_slot.is_some()
+                        && self.current_main.is_some()
+                        && self.paused_recovery_pos.is_none()
+                    {
+                        let pos = self.snapshot().main_position;
+                        self.set_paused_recovery(Some(pos));
+                        self.main_atomics.paused.store(true, Ordering::Relaxed);
+                    }
                     self.open_output(Which::Main, main);
                 }
-                if preview != self.preview_id {
+                if preview != self.preview_id || (preview.is_some() && self.preview_slot.is_none())
+                {
                     self.open_output(Which::Preview, preview);
                 }
             }
@@ -234,12 +269,17 @@ impl<O: Output> PlayerCore<O> {
                     });
                 }
                 self.current_main = Some((track, source, gain_db));
+                self.set_paused_recovery(None);
                 self.staged_follower = None;
             }
             Command::Jump { to } => {
                 let Some((track, source, gain_db)) = self.current_main.clone() else {
                     return;
                 };
+                if self.paused_recovery_pos.is_some() {
+                    self.set_paused_recovery(Some(to));
+                    return;
+                }
                 let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate) else {
                     return;
                 };
@@ -257,12 +297,41 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::Resume => {
-                if let Some(slot) = self.main_slot.as_mut() {
+                if let Some(pos) = self.paused_recovery_pos {
+                    if let Some((track, source, gain_db)) = self.current_main.clone()
+                        && let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate)
+                    {
+                        self.set_paused_recovery(None);
+                        let tag = self.alloc_tag(track);
+                        let voice = self.build_voice(Which::Main, tag, &source, gain_db, pos, sr);
+                        let launch_ramp_frames = ms_to_frames(PAUSE_FADE_MS, sr);
+                        let cut_frames = ms_to_frames(CUT_FADE_MS, sr);
+                        if let Some(slot) = self.main_slot.as_mut() {
+                            let _ = slot.cmd_tx.push(MixerCmd::Launch {
+                                voice,
+                                crossfade_frames: 0,
+                                fade_in_new: false,
+                                launch_ramp_frames,
+                                cut_frames,
+                            });
+                        }
+                        // Re-stage follower on the reopened stream if Continue was armed.
+                        if let Some((ft, fs, fg)) = self.staged_follower.clone() {
+                            let ftag = self.alloc_tag(ft);
+                            let fvoice =
+                                self.build_voice(Which::Main, ftag, &fs, fg, Duration::ZERO, sr);
+                            if let Some(slot) = self.main_slot.as_mut() {
+                                let _ = slot.cmd_tx.push(MixerCmd::SetFollower(Some(fvoice)));
+                            }
+                        }
+                    }
+                } else if let Some(slot) = self.main_slot.as_mut() {
                     let fade_frames = ms_to_frames(PAUSE_FADE_MS, slot.info.sample_rate);
                     let _ = slot.cmd_tx.push(MixerCmd::Resume { fade_frames });
                 }
             }
             Command::FadeOut => {
+                self.set_paused_recovery(None);
                 self.staged_follower = None;
                 if let Some(slot) = self.main_slot.as_mut() {
                     let fade_frames =
@@ -271,6 +340,8 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::Stop => {
+                self.set_paused_recovery(None);
+                self.current_main = None;
                 self.staged_follower = None;
                 if let Some(slot) = self.main_slot.as_mut() {
                     let fade_frames = ms_to_frames(STOP_FADE_MS, slot.info.sample_rate);
@@ -289,13 +360,11 @@ impl<O: Output> PlayerCore<O> {
                     });
                 }
             }
-            Command::SetFollower(follower) => {
-                let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate) else {
-                    return;
-                };
-                match follower {
-                    Some(f) => {
-                        let tag = self.alloc_tag(f.track.clone());
+            Command::SetFollower(follower) => match follower {
+                Some(f) => {
+                    self.staged_follower = Some((f.track.clone(), f.source.clone(), f.gain_db));
+                    if let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate) {
+                        let tag = self.alloc_tag(f.track);
                         let voice = self.build_voice(
                             Which::Main,
                             tag,
@@ -304,19 +373,18 @@ impl<O: Output> PlayerCore<O> {
                             Duration::ZERO,
                             sr,
                         );
-                        self.staged_follower = Some((f.track, f.source, f.gain_db));
                         if let Some(slot) = self.main_slot.as_mut() {
                             let _ = slot.cmd_tx.push(MixerCmd::SetFollower(Some(voice)));
                         }
                     }
-                    None => {
-                        self.staged_follower = None;
-                        if let Some(slot) = self.main_slot.as_mut() {
-                            let _ = slot.cmd_tx.push(MixerCmd::SetFollower(None));
-                        }
+                }
+                None => {
+                    self.staged_follower = None;
+                    if let Some(slot) = self.main_slot.as_mut() {
+                        let _ = slot.cmd_tx.push(MixerCmd::SetFollower(None));
                     }
                 }
-            }
+            },
             Command::PreviewStart {
                 track,
                 source,
@@ -401,6 +469,15 @@ impl<O: Output> PlayerCore<O> {
             }
         }
         if let Some(name) = main_lost {
+            // Preserve playback position, drop dead stream, and clear `main_id` so reopening
+            // the same device when plugged back in succeeds (`03` §3.4 rule 3).
+            if self.current_main.is_some() {
+                let pos = self.snapshot().main_position;
+                self.set_paused_recovery(Some(pos));
+            }
+            self.main_atomics.paused.store(true, Ordering::Relaxed);
+            self.main_slot = None;
+            self.main_id = None;
             self.events.push(PlayerEvent::OutputLost {
                 which: Which::Main,
                 name,
@@ -439,6 +516,9 @@ impl<O: Output> PlayerCore<O> {
             }
         }
         if let Some(name) = prev_lost {
+            self.preview_atomics.playing.store(false, Ordering::Relaxed);
+            self.preview_slot = None;
+            self.preview_id = None;
             self.events.push(PlayerEvent::OutputLost {
                 which: Which::Preview,
                 name,
@@ -554,6 +634,10 @@ impl<O: Output> PlayerCore<O> {
                 self.events.push(PlayerEvent::OutputReady { which });
             }
             Err(_) => {
+                match which {
+                    Which::Main => self.main_id = None,
+                    Which::Preview => self.preview_id = None,
+                }
                 self.events
                     .push(PlayerEvent::OutputLost { which, name: id.0 });
             }
@@ -744,6 +828,7 @@ pub struct PlayerHandle {
     meter_atomics: Arc<MeterAtomics>,
     main_sample_rate: Arc<AtomicU64>,
     preview_sample_rate: Arc<AtomicU64>,
+    paused_recovery_ms: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -763,6 +848,7 @@ impl PlayerHandle {
         let meter_atomics = core.meter_atomics.clone();
         let main_sample_rate = core.main_sample_rate.clone();
         let preview_sample_rate = core.preview_sample_rate.clone();
+        let paused_recovery_ms = core.paused_recovery_ms.clone();
 
         let (tx, rx) = mpsc::channel::<ThreadMsg>();
         let (ev_tx, ev_rx) = mpsc::channel::<PlayerEvent>();
@@ -797,6 +883,7 @@ impl PlayerHandle {
             meter_atomics,
             main_sample_rate,
             preview_sample_rate,
+            paused_recovery_ms,
             thread: Some(thread),
         }
     }
@@ -835,10 +922,20 @@ impl PlayerHandle {
         let prev_sr = self.preview_sample_rate.load(Ordering::Relaxed).max(1);
         let main_frames = self.main_atomics.position_frames.load(Ordering::Relaxed);
         let prev_frames = self.preview_atomics.position_frames.load(Ordering::Relaxed);
+        let recovery_ms = self.paused_recovery_ms.load(Ordering::Relaxed);
+        let (main_position, main_playing, main_paused) = if recovery_ms != u64::MAX {
+            (Duration::from_millis(recovery_ms), true, true)
+        } else {
+            (
+                Duration::from_secs_f64((main_frames as f64) / (main_sr as f64)),
+                self.main_atomics.playing.load(Ordering::Relaxed),
+                self.main_atomics.paused.load(Ordering::Relaxed),
+            )
+        };
         PlayerSnapshot {
-            main_position: Duration::from_secs_f64((main_frames as f64) / (main_sr as f64)),
-            main_playing: self.main_atomics.playing.load(Ordering::Relaxed),
-            main_paused: self.main_atomics.paused.load(Ordering::Relaxed),
+            main_position,
+            main_playing,
+            main_paused,
             preview_position: Duration::from_secs_f64((prev_frames as f64) / (prev_sr as f64)),
             preview_playing: self.preview_atomics.playing.load(Ordering::Relaxed),
             meter: self.meter_atomics.load(),

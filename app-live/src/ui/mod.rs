@@ -64,6 +64,10 @@ pub struct LiveApp {
     pub(crate) main_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) next_wf_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) meter_ballistics: MeterBallistics,
+    /// Keeps macOS App Nap & idle sleep disabled while audio is actively playing (`03` §3.4).
+    app_nap_guard: Option<ActivityGuard>,
+    idle_sleep_guard: Option<ActivityGuard>,
+    idle_sleep_task: Option<Task<()>>,
 }
 
 impl LiveApp {
@@ -110,6 +114,9 @@ impl LiveApp {
                     if hint_expired {
                         app.jump_hint_until = None;
                     }
+                    let active_audio =
+                        (snap.main_playing && !snap.main_paused) || snap.preview_playing;
+                    app.sync_power_guards(active_audio, cx);
                     let active_motion = snap.main_playing || snap.preview_playing || meter_decaying;
                     if changed || active_motion || hint_expired {
                         cx.notify();
@@ -141,6 +148,46 @@ impl LiveApp {
             main_wf_bounds: Rc::new(RefCell::new(None)),
             next_wf_bounds: Rc::new(RefCell::new(None)),
             meter_ballistics: MeterBallistics::default(),
+            app_nap_guard: None,
+            idle_sleep_guard: None,
+            idle_sleep_task: None,
+        }
+    }
+
+    /// Acquires `prevent_app_nap` and `prevent_idle_sleep` while audio plays, and releases
+    /// both as soon as playback pauses or stops (`03` §3.4 rule 4).
+    fn sync_power_guards(&mut self, playing: bool, cx: &mut Context<Self>) {
+        if playing {
+            if self.app_nap_guard.is_none() {
+                self.app_nap_guard = Some(
+                    cx.background_executor()
+                        .prevent_app_nap("Loudnorm Live playback"),
+                );
+            }
+            if self.idle_sleep_guard.is_none() && self.idle_sleep_task.is_none() {
+                let fut = cx.prevent_idle_sleep("Loudnorm Live playback");
+                self.idle_sleep_task = Some(cx.spawn(async move |this, cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |app, _| {
+                        app.idle_sleep_task = None;
+                        if let Ok(guard) = res {
+                            let snap = app.backend.snapshot();
+                            let still_playing =
+                                (snap.main_playing && !snap.main_paused) || snap.preview_playing;
+                            if still_playing {
+                                app.idle_sleep_guard = Some(guard);
+                            }
+                        }
+                    });
+                }));
+            }
+        } else if self.app_nap_guard.is_some()
+            || self.idle_sleep_guard.is_some()
+            || self.idle_sleep_task.is_some()
+        {
+            self.app_nap_guard = None;
+            self.idle_sleep_guard = None;
+            self.idle_sleep_task = None;
         }
     }
 
@@ -291,6 +338,9 @@ impl LiveApp {
     }
 
     pub fn shutdown(&mut self) {
+        self.app_nap_guard = None;
+        self.idle_sleep_guard = None;
+        self.idle_sleep_task = None;
         self.backend.shutdown();
     }
 
@@ -671,11 +721,10 @@ impl LiveApp {
                                             if let Some((id, _)) =
                                                 this.backend.last_disconnected_main.take()
                                             {
-                                                this.backend.update_settings(|s| {
-                                                    s.main_output = Some(id);
-                                                });
+                                                this.backend.reconnect_and_resume_main(id);
+                                            } else {
+                                                this.backend.dispatch(Intent::PauseResume);
                                             }
-                                            this.backend.dispatch(Intent::PauseResume);
                                             this.backend.banner = None;
                                         }
                                         Some(BannerAction::RetrySave) => {

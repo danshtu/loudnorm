@@ -7,25 +7,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use loudnorm_core::engine::FfmpegEngine;
+use loudnorm_core::engine::{Engine, EngineError, EngineInfo, FfmpegEngine};
 use loudnorm_core::instance::{self, InstanceError, InstanceLock};
 use loudnorm_core::journal;
 use loudnorm_live::import::{ImportConfig, ImportQueue};
-use loudnorm_live::pcm_cache::{DEFAULT_MAX_BYTES, PcmCache};
+use loudnorm_live::pcm_cache::{DEFAULT_MAX_BYTES, PcmCache, is_disk_full};
 use loudnorm_live::player::output::{DeviceInfo, list_output_devices};
 use loudnorm_live::player::{PlayerHandle, PlayerSnapshot};
 use loudnorm_live::session::{Session, SessionTrack, SetState, TrackStatus, reduce};
 use loudnorm_live::set::{
-    LoadedSet, OpenWarning, SaveOutcome, SetSummary, add_audio_file, copy_linked_files_in,
-    create_set, default_sets_root, duplicate_set, list_sets, open_from_disk, open_set, rename_set,
-    resolve_track_path, save_set, track_waveform_path,
+    LoadedSet, OpenWarning, SaveOutcome, SetError, SetSummary, add_audio_file,
+    copy_linked_files_in, create_set, default_sets_root, duplicate_set, list_sets, open_from_disk,
+    open_set, rename_set, resolve_track_path, save_set, track_waveform_path,
 };
 use loudnorm_live::settings::{LiveSettings, default_settings_path, load_settings, save_settings};
 use loudnorm_live::types::{
-    Command, Effect, ImportEvent, Intent, OutputId, PlayerEvent, SetId, TrackId,
+    Command, Effect, ImportError, ImportEvent, Intent, OutputId, PlayerEvent, SetId, TrackId,
 };
 use loudnorm_live::waveform::Waveform;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::platform;
 
@@ -69,6 +69,10 @@ pub struct LiveBackend {
     pub banner: Option<Banner>,
     /// Tracks sets waiting for the 500 ms debounced save (`03` §5).
     dirty_sets: HashMap<SetId, Instant>,
+    /// Sets whose last save failed; retried automatically every 5 s (`03` §5).
+    failed_saves: HashMap<SetId, Instant>,
+    /// Asynchronous startup `Engine::self_check` result (`02` §8, D-22, D-45).
+    engine_check_rx: Option<oneshot::Receiver<Result<EngineInfo, EngineError>>>,
     /// Maps pending imports to their `(SetId, TrackId)` so PCM + waveforms save to the right set.
     pending_imports: HashMap<TrackId, (SetId, PathBuf)>,
     pub last_disconnected_main: Option<(OutputId, String)>,
@@ -115,7 +119,15 @@ impl LiveBackend {
             let obs: Arc<dyn loudnorm_core::engine::SpawnObserver> = j;
             engine = engine.with_spawn_observer(obs);
         }
-        let engine: Arc<dyn loudnorm_core::engine::Engine> = Arc::new(engine);
+        let engine: Arc<dyn Engine> = Arc::new(engine);
+
+        // Non-blocking startup engine self-check (`02` §8, D-22, D-45).
+        let (engine_check_tx, engine_check_rx) = oneshot::channel();
+        let engine_for_check = Arc::clone(&engine);
+        runtime.spawn(async move {
+            let res = engine_for_check.self_check().await;
+            let _ = engine_check_tx.send(res);
+        });
 
         let (import_queue, import_rx) =
             ImportQueue::new(engine, Arc::clone(&cache), ImportConfig::default());
@@ -208,6 +220,8 @@ impl LiveBackend {
             devices,
             banner: initial_banner,
             dirty_sets: HashMap::new(),
+            failed_saves: HashMap::new(),
+            engine_check_rx: Some(engine_check_rx),
             pending_imports: HashMap::new(),
             last_disconnected_main: None,
             last_jump_at: None,
@@ -302,17 +316,27 @@ impl LiveBackend {
 
     fn start_import(&mut self, set_id: SetId, track_id: TrackId, source_path: PathBuf) {
         let mut import_path = source_path.clone();
-        if let Some(loaded) = self.loaded_sets.get(&set_id)
-            && let Ok((track_src, _)) =
-                add_audio_file(loaded, &source_path, self.settings.copy_audio_into_set)
-        {
-            import_path = resolve_track_path(&loaded.folder, &track_src);
-            if let Some(st) = self.session.sets.get_mut(&set_id)
-                && let Some(t) = st.get_mut(&track_id)
-            {
-                t.track.source = track_src;
+        if let Some(loaded) = self.loaded_sets.get(&set_id) {
+            match add_audio_file(loaded, &source_path, self.settings.copy_audio_into_set) {
+                Ok((track_src, _)) => {
+                    import_path = resolve_track_path(&loaded.folder, &track_src);
+                    if let Some(st) = self.session.sets.get_mut(&set_id)
+                        && let Some(t) = st.get_mut(&track_id)
+                    {
+                        t.track.source = track_src;
+                    }
+                    self.dirty_sets.insert(set_id.clone(), Instant::now());
+                }
+                Err(SetError::Io(ref io_err)) if is_disk_full(io_err) => {
+                    // Disk full copying into set: fail this pad without touching playback (`03` §10).
+                    self.dispatch(Intent::Import(ImportEvent::Failed {
+                        track: track_id,
+                        reason: ImportError::DiskFull,
+                    }));
+                    return;
+                }
+                Err(_) => {}
             }
-            self.dirty_sets.insert(set_id.clone(), Instant::now());
         }
         self.pending_imports
             .insert(track_id.clone(), (set_id, import_path.clone()));
@@ -503,7 +527,34 @@ impl LiveBackend {
         self.import_queue
             .set_playing(snap.main_playing && !snap.main_paused);
 
-        // 4. Debounced 500 ms set autosave (`03` §5).
+        // 0. Check non-blocking startup Engine::self_check result (`02` §8, D-22, D-45).
+        if let Some(rx) = self.engine_check_rx.as_mut() {
+            match rx.try_recv() {
+                Ok(Ok(info)) => {
+                    log::info!("bundled engine self-check passed: {}", info.ffmpeg_version);
+                    self.engine_check_rx = None;
+                }
+                Ok(Err(err)) => {
+                    log::error!("bundled engine self-check failed: {err}");
+                    self.engine_check_rx = None;
+                    if self.banner.is_none() {
+                        self.banner = Some(Banner {
+                            text: format!(
+                                "Audio engine check failed ({err}). Already-prepared songs can still play."
+                            ),
+                            action: None,
+                        });
+                        changed = true;
+                    }
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.engine_check_rx = None;
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 4. Debounced 500 ms set autosave + 5 s periodic retry for failed saves (`03` §5).
         let ready_to_save: Vec<SetId> = self
             .dirty_sets
             .iter()
@@ -513,6 +564,17 @@ impl LiveBackend {
         for sid in ready_to_save {
             self.dirty_sets.remove(&sid);
             self.save_set_now(&sid);
+            changed = true;
+        }
+        let retry_saves: Vec<SetId> = self
+            .failed_saves
+            .iter()
+            .filter(|(_, ts)| ts.elapsed() >= Duration::from_secs(5))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for sid in retry_saves {
+            self.save_set_now(&sid);
+            changed = true;
         }
 
         changed
@@ -544,9 +606,18 @@ impl LiveBackend {
             }
             match save_set(loaded) {
                 Ok(SaveOutcome::Saved) => {
+                    self.failed_saves.remove(set_id);
+                    if self
+                        .banner
+                        .as_ref()
+                        .is_some_and(|b| b.action == Some(BannerAction::RetrySave))
+                    {
+                        self.banner = None;
+                    }
                     self.refresh_set_summaries();
                 }
                 Ok(SaveOutcome::SavedWithConflictBackup { .. }) => {
+                    self.failed_saves.remove(set_id);
                     self.banner = Some(Banner {
                         text: "This set was changed on another computer. Both versions were kept."
                             .into(),
@@ -555,8 +626,15 @@ impl LiveBackend {
                     self.refresh_set_summaries();
                 }
                 Err(e) => {
+                    self.failed_saves.insert(set_id.clone(), Instant::now());
+                    let text = match &e {
+                        SetError::Io(io_err) if is_disk_full(io_err) => {
+                            "Can't save this set: the disk is full.".to_owned()
+                        }
+                        _ => format!("Can't save this set: {e}"),
+                    };
                     self.banner = Some(Banner {
-                        text: format!("Can't save this set: {e}"),
+                        text,
                         action: Some(BannerAction::RetrySave),
                     });
                 }
@@ -581,6 +659,20 @@ impl LiveBackend {
         self.set_summaries = list_sets(&self.sets_root).unwrap_or_default();
     }
 
+    /// Unconditionally reopens a returned main output device and resumes paused playback (`03` §3.4).
+    pub fn reconnect_and_resume_main(&mut self, id: OutputId) {
+        self.settings.main_output = Some(id.clone());
+        self.settings = self.settings.clone().sanitized();
+        let _ = save_settings(&self.settings_path, &self.settings);
+        self.player.send(Command::SetOutputs {
+            main: self.settings.main_output.clone(),
+            preview: self.settings.preview_output.clone(),
+        });
+        if self.session.playing.as_ref().is_some_and(|p| p.paused) {
+            self.dispatch(Intent::PauseResume);
+        }
+    }
+
     pub fn update_settings(&mut self, mutator: impl FnOnce(&mut LiveSettings)) {
         let old_house = self.settings.house_level_lufs;
         let old_main = self.settings.main_output.clone();
@@ -600,7 +692,28 @@ impl LiveBackend {
             fade_in: self.settings.fade_in_on_launch,
         });
 
-        if self.settings.main_output != old_main || self.settings.preview_output != old_prev {
+        let reconnecting_main = self.last_disconnected_main.is_some();
+        if self.settings.main_output != old_main
+            || self.settings.preview_output != old_prev
+            || reconnecting_main
+        {
+            if self.settings.main_output != old_main || reconnecting_main {
+                self.last_disconnected_main = None;
+                if self
+                    .banner
+                    .as_ref()
+                    .is_some_and(|b| b.action == Some(BannerAction::ChooseOutput))
+                {
+                    if self.session.playing.as_ref().is_some_and(|p| p.paused) {
+                        self.banner = Some(Banner {
+                            text: "Output ready. Playback is paused.".into(),
+                            action: Some(BannerAction::Resume),
+                        });
+                    } else {
+                        self.banner = None;
+                    }
+                }
+            }
             self.player.send(Command::SetOutputs {
                 main: self.settings.main_output.clone(),
                 preview: self.settings.preview_output.clone(),

@@ -4379,6 +4379,7 @@ dependencies = [
  "cpal",
  "directories",
  "ebur128",
+ "fs4",
  "libc",
  "loudnorm-core",
  "rtrb",

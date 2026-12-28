@@ -11,7 +11,7 @@ use gpui_kit::*;
 use loudnorm_core::engine::{LoudnormParams, Measurement, plan_gain};
 use loudnorm_live::session::{GRID_COLUMNS, SessionTrack, TrackStatus};
 use loudnorm_live::settings::ViewMode;
-use loudnorm_live::types::{Intent, TrackId, TrackSource};
+use loudnorm_live::types::{ImportError, Intent, TrackId, TrackSource};
 
 use crate::keys::pad_key_label;
 use crate::theme::{
@@ -494,7 +494,7 @@ impl LiveApp {
         };
 
         let (second_line, second_color) = match &st.status {
-            TrackStatus::Ready { .. } => {
+            TrackStatus::Ready { damaged, .. } => {
                 if is_playing {
                     let rem = (dur_secs - main_pos_secs).max(0.0);
                     let badge = if is_paused {
@@ -511,6 +511,8 @@ impl LiveApp {
                         format!("previewing {}", format_time(preview_pos_secs)),
                         preview_accent(),
                     )
+                } else if *damaged {
+                    ("Damaged file, may skip".into(), warn())
                 } else if is_next {
                     (
                         format!("Next · {}", format_time(dur_secs)),
@@ -534,7 +536,7 @@ impl LiveApp {
                 (label.into(), text_dim())
             }
             TrackStatus::Missing => ("File missing".into(), warn()),
-            TrackStatus::Failed(_) => ("Can’t read this file".into(), warn()),
+            TrackStatus::Failed(reason) => (format_import_error(reason).into(), warn()),
         };
 
         let (sil_w, sil_h) = layout.pad_sil_img_size();
@@ -857,7 +859,7 @@ impl LiveApp {
             };
 
             let (leveling_str, leveling_col, gain_db) = match &st.status {
-                TrackStatus::Ready { .. } => {
+                TrackStatus::Ready { damaged, .. } => {
                     if let Some(loud) = st.track.loudness {
                         let plan = plan_gain(
                             &Measurement {
@@ -871,7 +873,9 @@ impl LiveApp {
                                 lra: 11.0,
                             },
                         );
-                        if plan.limited_by_peak {
+                        if *damaged {
+                            ("Damaged file, may skip".into(), warn(), plan.gain_db)
+                        } else if plan.limited_by_peak {
                             let low =
                                 (self.backend.settings.house_level_lufs - plan.expected_i).abs();
                             (format!("{low:.1} dB low"), warn(), plan.gain_db)
@@ -884,7 +888,7 @@ impl LiveApp {
                 }
                 TrackStatus::Preparing { .. } => ("Measuring…".into(), text_dim(), 0.0),
                 TrackStatus::Missing => ("File missing".into(), warn(), 0.0),
-                TrackStatus::Failed(_) => ("Can’t read".into(), warn(), 0.0),
+                TrackStatus::Failed(reason) => (format_import_error(reason).into(), warn(), 0.0),
             };
 
             let wf_img = self.backend.waveforms.get(&tid).map(|wf| {
@@ -1138,5 +1142,20 @@ impl LiveApp {
         }
 
         list
+    }
+}
+
+/// Human-readable short error shown on a failed pad or list row (`03` §4.1, §10).
+fn format_import_error(err: &ImportError) -> &'static str {
+    match err {
+        ImportError::DiskFull => "Not enough disk space",
+        ImportError::Silent => "Audio is silent",
+        ImportError::TooShort => "Too short to measure",
+        ImportError::Empty => "File is empty",
+        ImportError::NotAudio(_)
+        | ImportError::Unreadable(_)
+        | ImportError::CutOff(_)
+        | ImportError::Cancelled
+        | ImportError::Other(_) => "Can’t read this file",
     }
 }

@@ -5,7 +5,8 @@
 //! to 1 while audio is playing on machines with 4 cores or fewer.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,14 +18,34 @@ use crate::analysis::analyze_file;
 use crate::pcm_cache::PcmCache;
 use crate::types::{ImportError, ImportEvent, TrackId};
 
+/// Default minimum free disk space required before decoding into the PCM cache (`03` §10).
+pub const DEFAULT_MIN_FREE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Function returning available free space in bytes for a directory.
+pub type FreeSpaceFn = Arc<dyn Fn(&Path) -> io::Result<u64> + Send + Sync>;
+
 /// Configuration for [`ImportQueue`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct ImportConfig {
     /// Maximum concurrent imports when idle (clamped to `1..=4`).
     pub max_workers: usize,
     /// Maximum concurrent imports while playing (default: `1` on `<= 4` cores,
     /// else `max_workers`).
     pub playing_workers: usize,
+    /// Minimum free bytes required on the PCM cache volume before starting a decode (`03` §10).
+    pub min_free_bytes: u64,
+    /// Disk free-space probe (defaults to `fs4::available_space`; injectable for tests).
+    pub free_space: FreeSpaceFn,
+}
+
+impl std::fmt::Debug for ImportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportConfig")
+            .field("max_workers", &self.max_workers)
+            .field("playing_workers", &self.playing_workers)
+            .field("min_free_bytes", &self.min_free_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ImportConfig {
@@ -37,6 +58,8 @@ impl Default for ImportConfig {
         Self {
             max_workers,
             playing_workers,
+            min_free_bytes: DEFAULT_MIN_FREE_BYTES,
+            free_space: Arc::new(|dir: &Path| fs4::available_space(dir)),
         }
     }
 }
@@ -78,6 +101,8 @@ impl ImportQueue {
         let config = ImportConfig {
             max_workers: config.max_workers.clamp(1, 4),
             playing_workers: config.playing_workers.clamp(1, 4),
+            min_free_bytes: config.min_free_bytes,
+            free_space: config.free_space,
         };
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let state = Arc::new(SharedState {
@@ -152,6 +177,24 @@ impl ImportQueue {
                 let _ = events_tx.send(ImportEvent::Failed {
                     track,
                     reason: ImportError::Cancelled,
+                });
+                return;
+            }
+
+            // Pre-check free disk space on the PCM cache volume before spawning FFmpeg (`03` §10).
+            if state.config.min_free_bytes > 0
+                && let Ok(avail) = (state.config.free_space)(cache.dir())
+                && avail < state.config.min_free_bytes
+            {
+                {
+                    let mut active = state.active_workers.lock().unwrap();
+                    *active = active.saturating_sub(1);
+                }
+                state.slot_notify.notify_one();
+                cleanup_token(&state, &track, &cancel);
+                let _ = events_tx.send(ImportEvent::Failed {
+                    track,
+                    reason: ImportError::DiskFull,
                 });
                 return;
             }
