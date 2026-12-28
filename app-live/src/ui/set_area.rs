@@ -814,20 +814,30 @@ impl LiveApp {
             .flex()
             .flex_col()
             .gap(px(2.))
-            // Table header (`04` §1: Key 5%, Title 24%, Waveform 45%, Leveling 19%, Length 7%)
+            // Table header — shares the exact same border & column geometry as every row so
+            // keys and titles stay laser-aligned across Playing, Next, and Idle states.
             .child(
                 div()
                     .h(px(26.))
-                    .px(px(10.))
+                    .px(px(12.))
+                    .border_1()
+                    .border_color(Hsla::transparent_black())
                     .flex()
                     .items_center()
                     .text_size(px(11.))
                     .text_color(text_dim())
-                    .child(div().w(relative(0.05)).child("Key"))
-                    .child(div().w(relative(0.24)).child("Title"))
-                    .child(div().w(relative(0.45)).child("Waveform"))
-                    .child(div().w(relative(0.19)).child("Leveling"))
-                    .child(div().w(relative(0.07)).flex().justify_end().child("Length")),
+                    .child(div().w(px(56.)).flex_shrink_0().pl(px(18.)).child("Key"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(div().w(relative(0.28)).child("Title"))
+                            .child(div().w(relative(0.46)).child("Waveform"))
+                            .child(div().w(relative(0.18)).child("Leveling"))
+                            .child(div().w(relative(0.08)).flex().justify_end().child("Length")),
+                    ),
             );
 
         for (idx, st) in tracks.iter().enumerate() {
@@ -902,19 +912,18 @@ impl LiveApp {
                     .id(("list-row", idx))
                     .relative()
                     .h(px(layout.list_row_h))
-                    .px(px(10.))
+                    .px(px(12.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(is_playing, |d| {
-                        d.bg(rgb(pal.list_row_playing))
-                            .border_l_4()
-                            .border_color(rgb(pal.list_chip))
+                    // Uniform 1 px border on every row prevents horizontal column shifting.
+                    .border_1()
+                    .border_color(if is_next && !is_playing {
+                        theme::hex_alpha(0x00E5FF, 0.70)
+                    } else {
+                        Hsla::transparent_black()
                     })
-                    .when(is_next && !is_playing, |d| {
-                        d.bg(rgba(0xFFFFFF0E))
-                            .border_1()
-                            .border_color(rgba(0xFFFFFF66))
-                    })
+                    .when(is_playing, |d| d.bg(rgb(pal.list_row_playing)))
+                    .when(is_next && !is_playing, |d| d.bg(rgba(0xFFFFFF0E)))
                     .hover(|s| s.bg(rgba(0xFFFFFF0D)))
                     .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<DragTrack>(|style, _, _, _| {
@@ -945,26 +954,45 @@ impl LiveApp {
                             cx.notify();
                         }),
                     )
+                    // Absolute Playing accent bar so it never pushes the Key/Title columns right.
+                    .when(is_playing, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(4.))
+                                .bottom(px(4.))
+                                .w(px(3.))
+                                .rounded_r(px(2.))
+                                .bg(rgb(pal.list_chip)),
+                        )
+                    })
                     .flex()
                     .items_center()
-                    // Key 5% (with subtle drag grip + vertical Continue connector bar)
+                    // Key column: fixed width so every row's key badge aligns vertically
                     .child(
                         div()
                             .relative()
-                            .w(relative(0.05))
+                            .w(px(56.))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(6.))
                             .child(
                                 div()
+                                    .w(px(12.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_center()
                                     .text_size(px(11.))
                                     .text_color(rgba(0xFFFFFF33))
                                     .child("⋮⋮"),
                             )
                             .child(
                                 div()
-                                    .w(px(22.))
-                                    .h(px(22.))
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .flex_shrink_0()
                                     .rounded(px(5.))
                                     .bg(rgb(pal.list_chip))
                                     .flex()
@@ -979,8 +1007,8 @@ impl LiveApp {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .left(px(9.))
-                                        .top(px(24.))
+                                        .left(px(28.))
+                                        .top(px(25.))
                                         .w(px(4.))
                                         .h(px(16.))
                                         .rounded(px(2.))
@@ -988,103 +1016,111 @@ impl LiveApp {
                                 )
                             }),
                     )
-                    // Title 24% (with clear Playing/Paused or Next badge)
+                    // Remaining proportional columns (exact match with table header)
                     .child(
                         div()
-                            .w(relative(0.24))
-                            .pr(px(8.))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .when(is_playing, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(pal.list_chip))
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(text_primary())
-                                        .flex_shrink_0()
-                                        .child(if is_paused { "⏸" } else { "▶" }),
-                                )
-                            })
-                            .when(is_next && !is_playing, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(rgba(0xFFFFFF1F))
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(text_dim())
-                                        .flex_shrink_0()
-                                        .child("NEXT"),
-                                )
-                            })
+                            // Title 28% (with clear Playing/Paused or Next badge)
                             .child(
                                 div()
-                                    .flex_1()
+                                    .w(relative(0.28))
+                                    .pr(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
                                     .min_w_0()
-                                    .text_size(px(13.))
-                                    .font_weight(if is_playing || is_next {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
+                                    .when(is_playing, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(rgb(pal.list_chip))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(text_primary())
+                                                .flex_shrink_0()
+                                                .child(if is_paused { "⏸" } else { "▶" }),
+                                        )
                                     })
-                                    .text_color(text_primary())
-                                    .truncate()
-                                    .child(st.track.name.clone()),
-                            ),
-                    )
-                    // Waveform 45%
-                    .child(div().w(relative(0.45)).h(px(26.)).pr(px(12.)).when_some(
-                        wf_img,
-                        |d, img| {
-                            d.child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, (), window, _| {
-                                        let _ = window.paint_image(
-                                            bounds,
-                                            bounds,
-                                            Corners::default(),
-                                            Arc::clone(&img),
-                                            0,
-                                            false,
-                                        );
-                                    },
-                                )
-                                .size_full(),
+                                    .when(is_next && !is_playing, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(theme::hex_alpha(0x00E5FF, 0.20))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(neon_cyan())
+                                                .flex_shrink_0()
+                                                .child("NEXT"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(13.))
+                                            .font_weight(if is_playing || is_next {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(text_primary())
+                                            .truncate()
+                                            .child(st.track.name.clone()),
+                                    ),
                             )
-                        },
-                    ))
-                    // Leveling 19%
-                    .child(
-                        div()
-                            .w(relative(0.19))
-                            .text_size(px(12.))
-                            .text_color(leveling_col)
-                            .truncate()
-                            .child(leveling_str),
-                    )
-                    // Length 7% (shows live remaining time when playing, tabular numerals)
-                    .child(
-                        div()
-                            .w(relative(0.07))
-                            .flex()
-                            .justify_end()
-                            .font_features(tabular_nums())
-                            .text_size(px(12.))
-                            .text_color(if is_playing {
-                                text_primary()
-                            } else {
-                                text_dim()
-                            })
-                            .child(time_col_text),
+                            // Waveform 46%
+                            .child(div().w(relative(0.46)).h(px(26.)).pr(px(12.)).when_some(
+                                wf_img,
+                                |d, img| {
+                                    d.child(
+                                        canvas(
+                                            |_, _, _| {},
+                                            move |bounds, (), window, _| {
+                                                let _ = window.paint_image(
+                                                    bounds,
+                                                    bounds,
+                                                    Corners::default(),
+                                                    Arc::clone(&img),
+                                                    0,
+                                                    false,
+                                                );
+                                            },
+                                        )
+                                        .size_full(),
+                                    )
+                                },
+                            ))
+                            // Leveling 18%
+                            .child(
+                                div()
+                                    .w(relative(0.18))
+                                    .text_size(px(12.))
+                                    .text_color(leveling_col)
+                                    .truncate()
+                                    .child(leveling_str),
+                            )
+                            // Length 8% (shows live remaining time when playing, tabular numerals)
+                            .child(
+                                div()
+                                    .w(relative(0.08))
+                                    .flex()
+                                    .justify_end()
+                                    .font_features(tabular_nums())
+                                    .text_size(px(12.))
+                                    .text_color(if is_playing {
+                                        text_primary()
+                                    } else {
+                                        text_dim()
+                                    })
+                                    .child(time_col_text),
+                            ),
                     ),
             );
         }

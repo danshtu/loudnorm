@@ -76,6 +76,15 @@ impl LiveApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.focus_root(window, cx);
+            } else {
+                this.held_keys.clear();
+            }
+        })
+        .detach();
+
         // Smooth 60 Hz tick while playing/previewing (silky meter ballistics + playhead);
         // zero idle redraws when stopped and meter has settled (`04` §5).
         cx.spawn(async move |this, cx| {
@@ -324,7 +333,10 @@ impl LiveApp {
         }
 
         // 2. Held-key filter across all OSes including X11 (`03` §7, D-57).
-        if !self.held_keys.on_key_down(key, e.is_held) {
+        // Pure navigation arrow keys are exempt so users can smoothly scan a list/grid;
+        // launch, transport, and pad keys strictly block repeats.
+        let is_nav_arrow = matches!(key, "up" | "down" | "left" | "right");
+        if !is_nav_arrow && !self.held_keys.on_key_down(key, e.is_held) {
             return;
         }
 
@@ -416,12 +428,19 @@ impl LiveApp {
                 cx.notify();
             }
             "up" => {
-                self.backend.dispatch(Intent::MoveSelection(Direction::Up));
+                let dir = match self.backend.settings.view_mode {
+                    ViewMode::List => Direction::Left,
+                    ViewMode::Pads => Direction::Up,
+                };
+                self.backend.dispatch(Intent::MoveSelection(dir));
                 cx.notify();
             }
             "down" => {
-                self.backend
-                    .dispatch(Intent::MoveSelection(Direction::Down));
+                let dir = match self.backend.settings.view_mode {
+                    ViewMode::List => Direction::Right,
+                    ViewMode::Pads => Direction::Down,
+                };
+                self.backend.dispatch(Intent::MoveSelection(dir));
                 cx.notify();
             }
             "left" => {
@@ -697,6 +716,10 @@ impl LiveApp {
 
 impl Render for LiveApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.is_window_active() && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+
         let track_count = self
             .backend
             .session
@@ -731,6 +754,12 @@ impl Render for LiveApp {
             .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
                 this.held_keys.on_key_up(e.keystroke.key.as_str());
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_root(window, cx);
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let expanded = expand_audio_paths(paths.paths());
                 if !expanded.is_empty() {

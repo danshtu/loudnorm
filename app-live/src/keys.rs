@@ -60,6 +60,11 @@ impl HeldKeyGuard {
         self.pressed.remove(&norm);
         self.last_release.insert(norm, Instant::now());
     }
+
+    /// Clears pressed-key state (e.g. when window loses focus so a missed key-up never sticks).
+    pub fn clear(&mut self) {
+        self.pressed.clear();
+    }
 }
 
 #[cfg(test)]

@@ -410,3 +410,33 @@ fn all_twelve_rules_hold_over_400_thousand_random_intent_transitions() {
         }
     }
 }
+
+#[test]
+fn move_selection_handles_partial_grid_row_and_none_next() {
+    let mut set = SetState::new(SetId("s".into()), "Set");
+    // 8 tracks: row 0 = t0..t5, row 1 = t6..t7
+    set.tracks = (0..8)
+        .map(|i| ready_track(&format!("t{i}"), false))
+        .collect();
+    set.next = Some(TrackId("t4".into()));
+    let mut s = Session::new(set);
+
+    // Down from col 4 (t4) lands on last track of row 1 (t7)
+    let _ = reduce(&mut s, Intent::MoveSelection(Direction::Down));
+    assert_eq!(s.current_set().unwrap().next, Some(TrackId("t7".into())));
+
+    // Launch t7 so t7 is playing, select t4 again, press Down -> skips playing t7 and lands on t6
+    let _ = reduce(&mut s, Intent::LaunchNext);
+    assert_eq!(
+        s.playing.as_ref().map(|p| &p.track_id),
+        Some(&TrackId("t7".into()))
+    );
+    let _ = reduce(&mut s, Intent::Select(TrackId("t4".into())));
+    let _ = reduce(&mut s, Intent::MoveSelection(Direction::Down));
+    assert_eq!(s.current_set().unwrap().next, Some(TrackId("t6".into())));
+
+    // If next is None, arrow selects the first non-playing track (t0)
+    s.sets.get_mut(&SetId("s".into())).unwrap().next = None;
+    let _ = reduce(&mut s, Intent::MoveSelection(Direction::Right));
+    assert_eq!(s.current_set().unwrap().next, Some(TrackId("t0".into())));
+}

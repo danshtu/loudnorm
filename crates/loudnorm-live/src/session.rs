@@ -836,11 +836,15 @@ fn compute_moved_selection(state: &Session, set_id: &SetId, dir: Direction) -> O
     if len == 0 {
         return None;
     }
-    let cur = set
-        .next
-        .as_ref()
-        .and_then(|id| set.index_of(id))
-        .unwrap_or(0);
+
+    // If nothing is currently selected as Next, pick the first non-playing track.
+    let Some(cur) = set.next.as_ref().and_then(|id| set.index_of(id)) else {
+        return set
+            .tracks
+            .iter()
+            .find(|t| !state.is_playing_track(set_id, t.id()))
+            .map(|t| t.id().clone());
+    };
 
     let step: isize = match dir {
         Direction::Left => -1,
@@ -859,5 +863,21 @@ fn compute_moved_selection(state: &Session, set_id: &SetId, dir: Direction) -> O
         }
         cand += step;
     }
+
+    // Partial-row fallback for Down in grid view: if there is a row below `cur`
+    // that doesn't reach `cur`'s column, land on its nearest non-playing track.
+    if dir == Direction::Down {
+        let next_row_start = ((cur / GRID_COLUMNS) + 1) * GRID_COLUMNS;
+        if next_row_start < len {
+            let row_end = (next_row_start + GRID_COLUMNS).min(len);
+            for idx in (next_row_start..row_end).rev() {
+                let tid = set.tracks[idx].id();
+                if !state.is_playing_track(set_id, tid) {
+                    return Some(tid.clone());
+                }
+            }
+        }
+    }
+
     None
 }
