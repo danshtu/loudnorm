@@ -409,6 +409,10 @@ pub enum EngineError {
 pub struct DecodeOutcome {
     /// Decoder errors FFmpeg logged on stderr while still exiting cleanly.
     pub decode_errors: u32,
+    /// `true` when `decode_errors > 0` came solely from trailing data at/after
+    /// EOF (such as appended tags or padding), while the audio body itself
+    /// decoded cleanly with zero errors.
+    pub decode_errors_tail_only: bool,
     /// Tail of stderr, at most [`STDERR_TAIL_MAX`] bytes.
     pub stderr_tail: String,
 }

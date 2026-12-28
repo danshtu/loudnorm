@@ -632,6 +632,8 @@ impl Engine for FfmpegEngine {
         // trigger the exact same kill+reap path as the caller's token.
         let local_cancel = cancel.child_token();
         let kill_trigger = local_cancel.clone();
+        let engine_for_tail = self.clone();
+        let input_for_tail = input.to_path_buf();
 
         let wait_fut = Box::pin(async move {
             let _ended = ended;
@@ -659,8 +661,17 @@ impl Engine for FfmpegEngine {
                 });
             }
             let decode_errors = count_decode_errors(&stderr_tail, true);
+            let decode_errors_tail_only = if decode_errors > 0 {
+                engine_for_tail
+                    .decode_body_is_clean(&input_for_tail, &local_cancel)
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             Ok(DecodeOutcome {
                 decode_errors,
+                decode_errors_tail_only,
                 stderr_tail,
             })
         });
@@ -766,6 +777,37 @@ impl FfmpegEngine {
         args.push(input.into());
         args.extend(os(&["-map", "0:a:0", "-f", "null", "-"]));
         let observe = self.spawned(&self.ffmpeg, SpawnKind::Measure);
+        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
+        Ok(f.status.success() && count_decode_errors(&f.stderr_tail, true) == 0)
+    }
+
+    /// Checks whether a file that logged decode errors during full decode has
+    /// zero errors across its body up to `2.0 s` before its declared duration
+    /// (2.0 s clears FFmpeg's FLAC/MP3 demuxer read-ahead buffer near EOF so
+    /// trailing tag/padding junk at EOF doesn't falsely flag healthy files).
+    async fn decode_body_is_clean(
+        &self,
+        input: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<bool, EngineError> {
+        const DECODE_TAIL_MARGIN_SECS: f64 = 2.0;
+        let Ok(probe) = self.probe(input).await else {
+            return Ok(false);
+        };
+        let Some(declared) = super::declared::declared_duration(input, &probe).or(probe.duration)
+        else {
+            return Ok(false);
+        };
+        if declared <= DECODE_TAIL_MARGIN_SECS * 2.5 {
+            return Ok(false);
+        }
+        let body_secs = declared - DECODE_TAIL_MARGIN_SECS;
+        let mut args = os(&["-hide_banner", "-nostdin", "-t"]);
+        args.push(num(body_secs).into());
+        args.push("-i".into());
+        args.push(input.into());
+        args.extend(os(&["-map", "0:a:0", "-f", "null", "-"]));
+        let observe = self.spawned(&self.ffmpeg, SpawnKind::Decode);
         let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
         Ok(f.status.success() && count_decode_errors(&f.stderr_tail, true) == 0)
     }

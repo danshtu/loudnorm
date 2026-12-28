@@ -34,6 +34,9 @@ struct CachedMeta {
     integrated_lufs: f64,
     true_peak_dbtp: f64,
     damaged: bool,
+    /// `true` once `damaged` was verified with the EOF tail-only filter.
+    #[serde(default)]
+    tail_checked: bool,
 }
 
 /// A complete cached entry returned on a cache hit.
@@ -191,6 +194,11 @@ impl PcmCache {
         let meta_bytes = fs::read(&meta_path).ok()?;
         let meta: CachedMeta = serde_json::from_slice(&meta_bytes).ok()?;
         if meta.version != CACHE_FORMAT_VERSION {
+            return None;
+        }
+        // Re-verify older `damaged: true` cache entries once under the EOF tail-only check;
+        // clean cached tracks stay cached with zero rewrites.
+        if meta.damaged && !meta.tail_checked {
             return None;
         }
         let expected_bytes = meta.frames.checked_mul(u64::from(PCM_CHANNELS) * 4)?;
@@ -394,6 +402,7 @@ impl CacheWriter<'_> {
             integrated_lufs: analysis.integrated_lufs,
             true_peak_dbtp: analysis.true_peak_dbtp,
             damaged: analysis.damaged,
+            tail_checked: true,
         };
         let meta_bytes =
             serde_json::to_vec(&meta).map_err(|e| CacheError::Io(io::Error::other(e)))?;

@@ -577,3 +577,68 @@ fn simulated_three_hour_live_service_session_zero_underruns_and_bounded_state() 
         "limiter ceiling exceeded during 3-hour simulation: peak={peak_seen}"
     );
 }
+
+#[tokio::test]
+async fn flac_with_trailing_eof_junk_is_not_falsely_flagged_damaged() {
+    let Some(engine) = bundled_engine() else {
+        eprintln!("skipping bundled-FFmpeg test: engine binaries not present");
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let wav_path = tmp.path().join("clean.wav");
+    write_wav_16bit(&wav_path, 44_100, 6.0, 0.25);
+
+    // Encode a real 6-second FLAC, then append 128 bytes of non-FLAC trailing tag/junk at EOF.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let triple = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "x86_64-pc-windows-msvc"
+    };
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let ffmpeg = root
+        .join("engine/bin")
+        .join(triple)
+        .join(format!("ffmpeg{ext}"));
+
+    let flac_path = tmp.path().join("trailing_junk.flac");
+    let status = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&wav_path)
+        .arg(&flac_path)
+        .status()
+        .expect("encode flac");
+    assert!(status.success());
+
+    // Append trailing ID3v1-like garbage bytes after the last FLAC frame.
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&flac_path)
+        .unwrap();
+    f.write_all(&[0x54, 0x41, 0x47, 0xAB, 0xCD, 0xEF, 0x12, 0x34].repeat(16))
+        .unwrap();
+    drop(f);
+
+    let cache = Arc::new(PcmCache::open(tmp.path().join("cache"), 1024 * 1024 * 100).unwrap());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let res =
+        loudnorm_live::analysis::analyze_file(engine.as_ref(), &cache, &flac_path, None, &cancel)
+            .await
+            .expect("analyze trailing-junk flac");
+
+    assert!(
+        !res.analysis.damaged,
+        "FLAC with clean audio body and trailing EOF junk should not be flagged damaged"
+    );
+    let secs = (res.analysis.frames as f64) / f64::from(PCM_SAMPLE_RATE);
+    assert!((secs - 6.0).abs() < 0.05);
+}

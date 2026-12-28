@@ -324,12 +324,19 @@ pub async fn analyze_file(
         return Err(ImportError::Silent);
     }
 
+    // Trailing tag/padding junk after EOF (e.g. appended ID3/APEv2/padding on FLAC/MP3)
+    // is not audio damage when the full declared duration decoded cleanly (`D-46`).
+    let tail_only = outcome.decode_errors_tail_only
+        && declared_secs
+            .or(expected_secs)
+            .is_some_and(|d| (decoded_secs - d).abs() <= 0.5);
+
     let analysis = Analysis {
         sha256: sha,
         frames: total_frames,
         integrated_lufs,
         true_peak_dbtp,
-        damaged: outcome.decode_errors > 0,
+        damaged: outcome.decode_errors > 0 && !tail_only,
     };
     let waveform = Waveform {
         sample_rate: PCM_SAMPLE_RATE,
