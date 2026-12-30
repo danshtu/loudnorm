@@ -60,6 +60,7 @@ pub struct LiveBackend {
     player: PlayerHandle,
     pub sets_root: PathBuf,
     pub settings_path: PathBuf,
+    pub log_path: Option<PathBuf>,
     pub settings: LiveSettings,
     pub loaded_sets: HashMap<SetId, LoadedSet>,
     pub set_summaries: Vec<SetSummary>,
@@ -83,7 +84,7 @@ pub struct LiveBackend {
 
 impl LiveBackend {
     /// Performs startup recovery, loads settings & sets, and starts the player and import queue.
-    pub fn launch() -> Launch {
+    pub fn launch(log_path: Option<PathBuf>) -> Launch {
         let data_dir = platform::data_dir();
         let engine_paths = platform::engine_paths();
 
@@ -95,8 +96,14 @@ impl LiveBackend {
                     let (_report, j) = l.recover(&jpath, &engine_paths.ffmpeg);
                     (Some(l), Some(j))
                 }
-                Err(InstanceError::AlreadyRunning { .. }) => return Launch::AlreadyRunning,
-                Err(_) => (None, None),
+                Err(InstanceError::AlreadyRunning { .. }) => {
+                    log::info!("another instance is already running");
+                    return Launch::AlreadyRunning;
+                }
+                Err(e) => {
+                    log::warn!("instance lock unavailable, continuing without crash journal: {e}");
+                    (None, None)
+                }
             }
         } else {
             (None, None)
@@ -161,13 +168,22 @@ impl LiveBackend {
             .map(|s| s.folder.clone())
             .expect("at least one set exists");
 
-        let initial_loaded = open_set(&initial_folder)
-            .unwrap_or_else(|_| create_set(&sets_root, "Untitled set").unwrap());
+        let initial_loaded = open_set(&initial_folder).unwrap_or_else(|e| {
+            log::warn!(
+                "failed to open initial set {}: {e}; creating fresh set",
+                initial_folder.display()
+            );
+            create_set(&sets_root, "Untitled set").unwrap()
+        });
         let initial_id = initial_loaded.doc.id.clone();
 
         let mut loaded_sets = HashMap::new();
         let mut waveforms = HashMap::new();
         let mut initial_banner = if !engine_paths.found {
+            log::error!(
+                "bundled FFmpeg engine not found at {}",
+                engine_paths.ffmpeg.display()
+            );
             Some(Banner {
                 text:
                     "The bundled FFmpeg engine was not found. Importing new audio is unavailable."
@@ -177,12 +193,36 @@ impl LiveBackend {
         } else {
             None
         };
-        if let Some(OpenWarning::NewerVersionReadOnly { .. }) = initial_loaded.warning {
-            initial_banner = Some(Banner {
-                text: "This set was made with a newer Loudnorm Live. You can play it but not change it.".into(),
-                action: None,
-            });
+        match initial_loaded.warning {
+            Some(OpenWarning::NewerVersionReadOnly { version }) => {
+                log::warn!(
+                    "opened set '{}' read-only (schema v{version} > current)",
+                    initial_loaded.doc.name
+                );
+                initial_banner = Some(Banner {
+                    text: "This set was made with a newer Loudnorm Live. You can play it but not change it.".into(),
+                    action: None,
+                });
+            }
+            Some(OpenWarning::RebuiltFromAudio { ref backup }) => {
+                log::warn!(
+                    "rebuilt corrupt set '{}' from Audio/ (backup at {})",
+                    initial_loaded.doc.name,
+                    backup.display()
+                );
+            }
+            None => {}
         }
+
+        log::info!(
+            "startup ready: {} audio output device(s), main={:?}, preview={:?}, house_level={:.1} LUFS, set='{}' ({} track(s))",
+            devices.len(),
+            settings.main_output.as_ref().map(|id| id.0.as_str()),
+            settings.preview_output.as_ref().map(|id| id.0.as_str()),
+            settings.house_level_lufs,
+            initial_loaded.doc.name,
+            initial_loaded.doc.tracks.len()
+        );
 
         let initial_state = build_set_state(&initial_loaded, &cache, &mut waveforms);
         loaded_sets.insert(initial_id.clone(), initial_loaded);
@@ -212,6 +252,7 @@ impl LiveBackend {
             player,
             sets_root,
             settings_path,
+            log_path,
             settings,
             loaded_sets,
             set_summaries,
@@ -264,6 +305,17 @@ impl LiveBackend {
         for effect in effects {
             match effect {
                 Effect::Player(cmd) => {
+                    if let Command::Launch {
+                        ref track, gain_db, ..
+                    } = cmd
+                    {
+                        let title = self.track_title(track).unwrap_or(track.0.as_str());
+                        log::info!(
+                            "launch track '{}' ({}) gain={gain_db:+.1} dB",
+                            title,
+                            track.0
+                        );
+                    }
                     self.player.send(cmd);
                 }
                 Effect::SaveSet(set_id) => {
@@ -276,42 +328,65 @@ impl LiveBackend {
                     self.import_queue.cancel(&track);
                     self.pending_imports.remove(&track);
                 }
-                Effect::CreateSet => {
-                    if let Ok(loaded) = create_set(&self.sets_root, "Untitled set") {
-                        self.register_and_open_set(loaded);
-                    }
-                }
+                Effect::CreateSet => match create_set(&self.sets_root, "Untitled set") {
+                    Ok(loaded) => self.register_and_open_set(loaded),
+                    Err(e) => log::error!("failed to create new set: {e}"),
+                },
                 Effect::DuplicateSet(src_id) => {
                     self.flush_dirty_sets();
                     if let Some(src_loaded) = self.loaded_sets.get(&src_id) {
                         let new_name = format!("{} copy", src_loaded.doc.name);
                         let src_folder = src_loaded.folder.clone();
-                        if let Ok((dup, _)) = duplicate_set(&src_folder, &self.sets_root, &new_name)
-                        {
-                            self.register_and_open_set(dup);
+                        match duplicate_set(&src_folder, &self.sets_root, &new_name) {
+                            Ok((dup, _)) => self.register_and_open_set(dup),
+                            Err(e) => {
+                                log::error!("failed to duplicate set {}: {e}", src_folder.display())
+                            }
                         }
                     }
                 }
                 Effect::CopyLinkedIn(set_id) => {
                     self.flush_dirty_sets();
-                    if let Some(loaded) = self.loaded_sets.get_mut(&set_id)
-                        && copy_linked_files_in(loaded).is_ok()
-                    {
-                        if let Some(st) = self.session.sets.get_mut(&set_id) {
-                            for (dst, src) in st.tracks.iter_mut().zip(loaded.doc.tracks.iter()) {
-                                dst.track.source = src.source.clone();
+                    if let Some(loaded) = self.loaded_sets.get_mut(&set_id) {
+                        match copy_linked_files_in(loaded) {
+                            Ok(count) => {
+                                log::info!(
+                                    "copied {count} linked file(s) into set '{}'",
+                                    loaded.doc.name
+                                );
+                                if let Some(st) = self.session.sets.get_mut(&set_id) {
+                                    for (dst, src) in
+                                        st.tracks.iter_mut().zip(loaded.doc.tracks.iter())
+                                    {
+                                        dst.track.source = src.source.clone();
+                                    }
+                                }
+                                self.refresh_set_summaries();
                             }
+                            Err(e) => log::error!(
+                                "failed to copy linked files into set '{}': {e}",
+                                loaded.doc.name
+                            ),
                         }
-                        self.refresh_set_summaries();
                     }
                 }
                 Effect::OpenFromDisk(ext_folder) => {
-                    if let Ok(loaded) = open_from_disk(&ext_folder, &self.sets_root) {
-                        self.register_and_open_set(loaded);
+                    match open_from_disk(&ext_folder, &self.sets_root) {
+                        Ok(loaded) => self.register_and_open_set(loaded),
+                        Err(e) => {
+                            log::error!("failed to open external set {}: {e}", ext_folder.display())
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn track_title(&self, track_id: &TrackId) -> Option<&str> {
+        self.session
+            .sets
+            .values()
+            .find_map(|st| st.get(track_id).map(|t| t.track.name.as_str()))
     }
 
     fn start_import(&mut self, set_id: SetId, track_id: TrackId, source_path: PathBuf) {
@@ -328,6 +403,11 @@ impl LiveBackend {
                     self.dirty_sets.insert(set_id.clone(), Instant::now());
                 }
                 Err(SetError::Io(ref io_err)) if is_disk_full(io_err) => {
+                    log::error!(
+                        "disk full while copying {} into set '{}'",
+                        source_path.display(),
+                        loaded.doc.name
+                    );
                     // Disk full copying into set: fail this pad without touching playback (`03` §10).
                     self.dispatch(Intent::Import(ImportEvent::Failed {
                         track: track_id,
@@ -335,7 +415,13 @@ impl LiveBackend {
                     }));
                     return;
                 }
-                Err(_) => {}
+                Err(e) => {
+                    log::warn!(
+                        "could not copy {} into set '{}', analyzing original path instead: {e}",
+                        source_path.display(),
+                        loaded.doc.name
+                    );
+                }
             }
         }
         self.pending_imports
@@ -347,12 +433,32 @@ impl LiveBackend {
     fn register_and_open_set(&mut self, loaded: LoadedSet) {
         let id = loaded.doc.id.clone();
         let state = build_set_state(&loaded, &self.cache, &mut self.waveforms);
-        if let Some(OpenWarning::NewerVersionReadOnly { .. }) = loaded.warning {
-            self.banner = Some(Banner {
-                text: "This set was made with a newer Loudnorm Live. You can play it but not change it.".into(),
-                action: None,
-            });
+        match loaded.warning {
+            Some(OpenWarning::NewerVersionReadOnly { version }) => {
+                log::warn!(
+                    "opened set '{}' read-only (schema v{version} > current)",
+                    loaded.doc.name
+                );
+                self.banner = Some(Banner {
+                    text: "This set was made with a newer Loudnorm Live. You can play it but not change it.".into(),
+                    action: None,
+                });
+            }
+            Some(OpenWarning::RebuiltFromAudio { ref backup }) => {
+                log::warn!(
+                    "rebuilt corrupt set '{}' from Audio/ (backup at {})",
+                    loaded.doc.name,
+                    backup.display()
+                );
+            }
+            None => {}
         }
+        log::info!(
+            "opened set '{}' ({} track(s)) at {}",
+            loaded.doc.name,
+            loaded.doc.tracks.len(),
+            loaded.folder.display()
+        );
         self.loaded_sets.insert(id.clone(), loaded);
         self.session.sets.insert(id.clone(), state);
         self.dispatch(Intent::OpenSet(id.clone()));
@@ -377,8 +483,9 @@ impl LiveBackend {
             let _ = save_settings(&self.settings_path, &self.settings);
             return;
         }
-        if let Ok(loaded) = open_set(folder) {
-            self.register_and_open_set(loaded);
+        match open_set(folder) {
+            Ok(loaded) => self.register_and_open_set(loaded),
+            Err(e) => log::error!("failed to open set {}: {e}", folder.display()),
         }
     }
 
@@ -392,8 +499,10 @@ impl LiveBackend {
         self.dispatch(Intent::RenameSet(clean.to_owned()));
         let open_id = self.session.open_set.clone();
         self.sync_doc_from_session(&open_id);
-        if let Some(loaded) = self.loaded_sets.get_mut(&open_id) {
-            let _ = rename_set(loaded, clean);
+        if let Some(loaded) = self.loaded_sets.get_mut(&open_id)
+            && let Err(e) = rename_set(loaded, clean)
+        {
+            log::error!("failed to rename set to '{clean}': {e}");
         }
         self.dirty_sets.remove(&open_id);
         self.refresh_set_summaries();
@@ -618,7 +727,13 @@ impl LiveBackend {
             }
             match save_set(loaded) {
                 Ok(SaveOutcome::Saved) => {
-                    self.failed_saves.remove(set_id);
+                    if self.failed_saves.remove(set_id).is_some() {
+                        log::info!(
+                            "set '{}' save succeeded on retry ({})",
+                            loaded.doc.name,
+                            loaded.folder.display()
+                        );
+                    }
                     if self
                         .banner
                         .as_ref()
@@ -628,8 +743,13 @@ impl LiveBackend {
                     }
                     self.refresh_set_summaries();
                 }
-                Ok(SaveOutcome::SavedWithConflictBackup { .. }) => {
+                Ok(SaveOutcome::SavedWithConflictBackup { conflict_backup }) => {
                     self.failed_saves.remove(set_id);
+                    log::warn!(
+                        "set '{}' changed externally; preserved conflict backup at {}",
+                        loaded.doc.name,
+                        conflict_backup.display()
+                    );
                     self.banner = Some(Banner {
                         text: "This set was changed on another computer. Both versions were kept."
                             .into(),
@@ -638,6 +758,11 @@ impl LiveBackend {
                     self.refresh_set_summaries();
                 }
                 Err(e) => {
+                    log::error!(
+                        "failed to save set '{}' at {}: {e}",
+                        loaded.doc.name,
+                        loaded.folder.display()
+                    );
                     self.failed_saves.insert(set_id.clone(), Instant::now());
                     let text = match &e {
                         SetError::Io(io_err) if is_disk_full(io_err) => {
@@ -660,6 +785,13 @@ impl LiveBackend {
         if let Some((ref lost_id, ref lost_name)) = self.last_disconnected_main
             && self.devices.iter().any(|d| &d.id == lost_id)
         {
+            if !self
+                .banner
+                .as_ref()
+                .is_some_and(|b| b.action == Some(BannerAction::Resume))
+            {
+                log::info!("previously disconnected main output returned: '{lost_name}'");
+            }
             self.banner = Some(Banner {
                 text: format!("{lost_name} is back."),
                 action: Some(BannerAction::Resume),
@@ -673,6 +805,7 @@ impl LiveBackend {
 
     /// Unconditionally reopens a returned main output device and resumes paused playback (`03` §3.4).
     pub fn reconnect_and_resume_main(&mut self, id: OutputId) {
+        log::info!("reconnecting main output {} and resuming", id.0);
         self.settings.main_output = Some(id.clone());
         self.settings = self.settings.clone().sanitized();
         let _ = save_settings(&self.settings_path, &self.settings);
@@ -726,6 +859,14 @@ impl LiveBackend {
                     }
                 }
             }
+            log::info!(
+                "updating audio outputs: main={:?}, preview={:?}",
+                self.settings.main_output.as_ref().map(|id| id.0.as_str()),
+                self.settings
+                    .preview_output
+                    .as_ref()
+                    .map(|id| id.0.as_str())
+            );
             self.player.send(Command::SetOutputs {
                 main: self.settings.main_output.clone(),
                 preview: self.settings.preview_output.clone(),
@@ -737,14 +878,19 @@ impl LiveBackend {
         }
 
         // Smoothly ramp playing track gain over 0.5 s if house level changed (`03` §3.3).
-        if (self.settings.house_level_lufs - old_house).abs() > 1e-6
-            && let Some(ref p) = self.session.playing
-            && let Some(st) = self.session.sets.get(&p.set_id)
-            && let Some(t) = st.get(&p.track_id)
-            && let Some(loudness) = t.track.loudness
-        {
-            let gain_db = self.session.track_gain_db(loudness);
-            self.player.send(Command::SetGain { gain_db });
+        if (self.settings.house_level_lufs - old_house).abs() > 1e-6 {
+            log::info!(
+                "house level changed: {old_house:.1} -> {:.1} LUFS",
+                self.settings.house_level_lufs
+            );
+            if let Some(ref p) = self.session.playing
+                && let Some(st) = self.session.sets.get(&p.set_id)
+                && let Some(t) = st.get(&p.track_id)
+                && let Some(loudness) = t.track.loudness
+            {
+                let gain_db = self.session.track_gain_db(loudness);
+                self.player.send(Command::SetGain { gain_db });
+            }
         }
     }
 
@@ -760,7 +906,21 @@ impl LiveBackend {
             .map(|l| l.folder.clone())
     }
 
+    /// Returns the active log file path, falling back to the logs folder if known.
+    #[must_use]
+    pub fn log_reveal_path(&self) -> Option<PathBuf> {
+        self.log_path
+            .clone()
+            .or_else(|| platform::data_dir().map(|d| loudnorm_core::log::dir_in(&d)))
+    }
+
     pub fn shutdown(&mut self) {
+        let snap = self.player.snapshot();
+        log::info!(
+            "shutting down (main_underruns={}, preview_underruns={})",
+            snap.main_underruns,
+            snap.preview_underruns
+        );
         self.import_queue.cancel_all();
         self.player.send(Command::Stop);
         self.player.send(Command::PreviewStop);
