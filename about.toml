@@ -315,3 +315,15 @@ path = "LICENSE-APACHE"
 license = "Apache-2.0"
 checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
 
+# audio-codec-algorithms 0.8.1: 0BSD OR Apache-2.0 (via cpal)
+[audio-codec-algorithms.clarify]
+license = "0BSD OR Apache-2.0"
+[[audio-codec-algorithms.clarify.files]]
+path = "LICENSE-0BSD"
+license = "0BSD"
+checksum = "39741fbd828e4f94222ddba0aa2133bffd41247713ff2fb41005b28001425a06"
+[[audio-codec-algorithms.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
