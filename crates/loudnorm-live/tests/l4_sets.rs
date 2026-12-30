@@ -2,8 +2,10 @@
 
 use std::fs;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 use loudnorm_live::set::clone::CopyKind;
 use loudnorm_live::set::{
     AUDIO_DIR, CURRENT_SET_VERSION, OpenWarning, SET_EXTENSION, SET_MANIFEST, SaveOutcome,

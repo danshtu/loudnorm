@@ -17,11 +17,11 @@ This file is generated from Cargo.lock by cargo-about (about.toml) and
 .github/scripts/third-party-licenses.py, for the crates linked on
 x86_64 Linux, x86_64 Windows and macOS (arm64 and x86_64).
 
-Crates: 583 (617 crate versions), plus the Rust standard library.
+Crates: 586 (625 crate versions), plus the Rust standard library.
 Licences, with the number of crate versions under each (a crate counts
 under every licence whose text it ships, and a crate that offers a choice
 of licences counts under the one used here):
-  MIT License (MIT): 542
+  MIT License (MIT): 550
   Apache License 2.0 (Apache-2.0): 34
   Unicode License v3 (Unicode-3.0): 23
   BSD 3-Clause "New" or "Revised" License (BSD-3-Clause): 7
@@ -2262,10 +2262,18 @@ Used by:
   - windows-result 0.4.1
   - windows-strings 0.5.1
   - windows-sys 0.101.0
+  - windows-sys 0.48.0
+  - windows-sys 0.52.0
   - windows-sys 0.61.2
+  - windows-targets 0.48.5
+  - windows-targets 0.52.6
   - windows-threading 0.2.1
   - windows-version 0.1.7
   - windows 0.62.2
+  - windows_x86_64_gnu 0.48.5
+  - windows_x86_64_gnu 0.52.6
+  - windows_x86_64_msvc 0.48.5
+  - windows_x86_64_msvc 0.52.6
 
     MIT License
 
@@ -6420,14 +6428,14 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  - zbus 5.19.0
+  - zbus 5.19.2
   - zbus 6.5.0
-  - zbus_macros 5.19.0
+  - zbus_macros 5.19.2
   - zbus_macros 6.5.0
   - zbus_names 4.3.5
   - zbus_utils 6.1.0
   - zbus_xml 5.2.1
-  - zvariant 5.15.1
+  - zvariant 5.15.2
   - zvariant_derive 5.15.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -8671,7 +8679,7 @@ Used by:
   - zbus-lockstep 0.5.2
   - zed-font-kit 0.3.0
   - zmij 1.0.23
-  - zvariant_utils 4.2.0
+  - zvariant_utils 4.2.1
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
