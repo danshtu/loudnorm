@@ -16,9 +16,9 @@ use super::exe::{self, ExeFormat};
 use super::loudnorm_json;
 use super::progress::Progress;
 use super::{
-    Engine, EngineError, EngineInfo, LoudnormParams, Measurement, NormalizationType, NormalizeJob,
-    PINNED_FFMPEG_VERSION, PinnedHashes, Probe, STDERR_TAIL_MAX, SpawnKind, SpawnObserver,
-    count_decode_errors, probe, process,
+    DecodeHandle, DecodeOutcome, DecodeWaiter, Engine, EngineError, EngineInfo, LoudnormParams,
+    Measurement, NormalizationType, NormalizeJob, PINNED_FFMPEG_VERSION, PinnedHashes, Probe,
+    STDERR_TAIL_MAX, SpawnKind, SpawnObserver, count_decode_errors, probe, process,
 };
 
 /// How long each launch-check run may take: each `-version` and the test
@@ -124,6 +124,26 @@ impl FfmpegEngine {
     pub fn ffprobe(&self) -> &Path {
         &self.ffprobe
     }
+}
+
+/// Arguments of the live decode pass (`03` §4.1): 48 kHz stereo f32le WAV on stdout.
+pub(crate) fn decode_args(input: &Path) -> Vec<OsString> {
+    let mut args = os(&["-v", "error", "-nostdin", "-i"]);
+    args.push(input.into());
+    args.extend(os(&[
+        "-map",
+        "0:a:0",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-c:a",
+        "pcm_f32le",
+        "-f",
+        "wav",
+        "pipe:1",
+    ]));
+    args
 }
 
 /// Arguments of the measure pass (module docs, step 1).
@@ -295,6 +315,21 @@ struct Ended<'a> {
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
         self.observer.ended(self.pid, self.exe, self.kind);
+    }
+}
+
+/// Owned version of [`Ended`] for streaming calls ([`FfmpegEngine::decode`])
+/// whose child outlives the `decode()` future.
+struct OwnedEnded {
+    observer: Arc<dyn SpawnObserver>,
+    pid: u32,
+    exe: PathBuf,
+    kind: SpawnKind,
+}
+
+impl Drop for OwnedEnded {
+    fn drop(&mut self) {
+        self.observer.ended(self.pid, &self.exe, self.kind);
     }
 }
 
@@ -560,6 +595,91 @@ impl Engine for FfmpegEngine {
         })
     }
 
+    async fn decode(
+        &self,
+        input: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<DecodeHandle, EngineError> {
+        if cancel.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        let args = decode_args(input);
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(&args)
+            .env(super::OWNER_ENV, std::process::id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = process::spawn(cmd).await.map_err(EngineError::Spawn)?;
+        let ended = match (self.observer.clone(), child.id()) {
+            (Some(observer), Some(pid)) => {
+                observer.started(pid, &self.ffmpeg, SpawnKind::Decode);
+                Some(OwnedEnded {
+                    observer,
+                    pid,
+                    exe: self.ffmpeg.clone(),
+                    kind: SpawnKind::Decode,
+                })
+            }
+            _ => None,
+        };
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let stderr_task = tokio::spawn(read_tail(stderr));
+        let stderr_abort = stderr_task.abort_handle();
+
+        // A child-specific cancel token lets `DecodeWaiter::kill_and_wait`
+        // trigger the exact same kill+reap path as the caller's token.
+        let local_cancel = cancel.child_token();
+        let kill_trigger = local_cancel.clone();
+        let engine_for_tail = self.clone();
+        let input_for_tail = input.to_path_buf();
+
+        let wait_fut = Box::pin(async move {
+            let _ended = ended;
+            let work = async {
+                let status = child.wait().await;
+                let stderr = stderr_task.await.unwrap_or_default();
+                (status, stderr)
+            };
+            let (status, stderr) = tokio::select! {
+                biased;
+                () = local_cancel.cancelled() => {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    stderr_abort.abort();
+                    return Err(EngineError::Cancelled);
+                }
+                r = work => r,
+            };
+            let status = status.map_err(EngineError::Spawn)?;
+            let stderr_tail = tail_string(&stderr);
+            if !status.success() {
+                return Err(EngineError::Failed {
+                    code: status.code(),
+                    stderr_tail,
+                });
+            }
+            let decode_errors = count_decode_errors(&stderr_tail, true);
+            let decode_errors_tail_only = if decode_errors > 0 {
+                engine_for_tail
+                    .decode_body_is_clean(&input_for_tail, &local_cancel)
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            Ok(DecodeOutcome {
+                decode_errors,
+                decode_errors_tail_only,
+                stderr_tail,
+            })
+        });
+
+        let waiter = DecodeWaiter::new(wait_fut, Some(Box::new(move || kill_trigger.cancel())));
+        Ok(DecodeHandle::new(Box::new(stdout), waiter))
+    }
+
     async fn self_check(&self) -> Result<EngineInfo, EngineError> {
         // 1–2. Format and hash, before anything runs (hashing reads ~20 MB:
         // off the async threads).
@@ -657,6 +777,37 @@ impl FfmpegEngine {
         args.push(input.into());
         args.extend(os(&["-map", "0:a:0", "-f", "null", "-"]));
         let observe = self.spawned(&self.ffmpeg, SpawnKind::Measure);
+        let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
+        Ok(f.status.success() && count_decode_errors(&f.stderr_tail, true) == 0)
+    }
+
+    /// Checks whether a file that logged decode errors during full decode has
+    /// zero errors across its body up to `2.0 s` before its declared duration
+    /// (2.0 s clears FFmpeg's FLAC/MP3 demuxer read-ahead buffer near EOF so
+    /// trailing tag/padding junk at EOF doesn't falsely flag healthy files).
+    async fn decode_body_is_clean(
+        &self,
+        input: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<bool, EngineError> {
+        const DECODE_TAIL_MARGIN_SECS: f64 = 2.0;
+        let Ok(probe) = self.probe(input).await else {
+            return Ok(false);
+        };
+        let Some(declared) = super::declared::declared_duration(input, &probe).or(probe.duration)
+        else {
+            return Ok(false);
+        };
+        if declared <= DECODE_TAIL_MARGIN_SECS * 2.5 {
+            return Ok(false);
+        }
+        let body_secs = declared - DECODE_TAIL_MARGIN_SECS;
+        let mut args = os(&["-hide_banner", "-nostdin", "-t"]);
+        args.push(num(body_secs).into());
+        args.push("-i".into());
+        args.push(input.into());
+        args.extend(os(&["-map", "0:a:0", "-f", "null", "-"]));
+        let observe = self.spawned(&self.ffmpeg, SpawnKind::Decode);
         let f = run(&self.ffmpeg, &args, Stdout::Tail, Some(cancel), observe).await?;
         Ok(f.status.success() && count_decode_errors(&f.stderr_tail, true) == 0)
     }

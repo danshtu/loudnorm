@@ -47,8 +47,10 @@ mod progress;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use async_trait::async_trait;
+use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -64,6 +66,8 @@ pub enum SpawnKind {
     Measure,
     /// `ffmpeg` normalize pass.
     Normalize,
+    /// `ffmpeg` live decode pass (48 kHz stereo f32le WAV on stdout).
+    Decode,
     /// `-version` during [`Engine::self_check`].
     Version,
     /// The tiny test encode of [`Engine::self_check`].
@@ -400,6 +404,78 @@ pub enum EngineError {
     Damaged { path: PathBuf, problem: String },
 }
 
+/// Outcome of [`Engine::decode`] once the child process finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DecodeOutcome {
+    /// Decoder errors FFmpeg logged on stderr while still exiting cleanly.
+    pub decode_errors: u32,
+    /// `true` when `decode_errors > 0` came solely from trailing data at/after
+    /// EOF (such as appended tags or padding), while the audio body itself
+    /// decoded cleanly with zero errors.
+    pub decode_errors_tail_only: bool,
+    /// Tail of stderr, at most [`STDERR_TAIL_MAX`] bytes.
+    pub stderr_tail: String,
+}
+
+type WaitFuture =
+    Pin<Box<dyn std::future::Future<Output = Result<DecodeOutcome, EngineError>> + Send>>;
+type KillFn = Box<dyn FnOnce() + Send>;
+
+/// Waits for a running [`Engine::decode`] process to finish, or kills and reaps it.
+pub struct DecodeWaiter {
+    wait_fut: WaitFuture,
+    kill: Option<KillFn>,
+}
+
+impl DecodeWaiter {
+    pub(crate) fn new(wait_fut: WaitFuture, kill: Option<KillFn>) -> Self {
+        Self { wait_fut, kill }
+    }
+
+    /// Waits for the decode process to exit and returns its outcome.
+    pub async fn wait(self) -> Result<DecodeOutcome, EngineError> {
+        self.wait_fut.await
+    }
+
+    /// Kills the decode process immediately (if running) and awaits its exit so it is reaped.
+    pub async fn kill_and_wait(mut self) -> Result<DecodeOutcome, EngineError> {
+        if let Some(kill) = self.kill.take() {
+            kill();
+        }
+        self.wait_fut.await
+    }
+}
+
+/// Streaming handle returned by [`Engine::decode`]: yields the WAV-on-stdout
+/// byte stream alongside a [`DecodeWaiter`] that reaps the child and reports
+/// exit status and decoder errors.
+pub struct DecodeHandle {
+    stdout: Box<dyn AsyncRead + Unpin + Send>,
+    waiter: DecodeWaiter,
+}
+
+impl DecodeHandle {
+    pub(crate) fn new(stdout: Box<dyn AsyncRead + Unpin + Send>, waiter: DecodeWaiter) -> Self {
+        Self { stdout, waiter }
+    }
+
+    /// Builds a handle from an arbitrary reader and pre-canned outcome (for fake engines in tests).
+    pub fn from_reader(
+        stdout: Box<dyn AsyncRead + Unpin + Send>,
+        outcome: Result<DecodeOutcome, EngineError>,
+    ) -> Self {
+        Self {
+            stdout,
+            waiter: DecodeWaiter::new(Box::pin(async move { outcome }), None),
+        }
+    }
+
+    /// Splits the handle into its streaming stdout reader and its child waiter.
+    pub fn into_parts(self) -> (Box<dyn AsyncRead + Unpin + Send>, DecodeWaiter) {
+        (self.stdout, self.waiter)
+    }
+}
+
 /// The audio engine. Object-safe, so the queue can hold an
 /// `Arc<dyn Engine>` and tests can substitute a fake.
 #[async_trait]
@@ -430,6 +506,21 @@ pub trait Engine: Send + Sync {
         progress: &mpsc::Sender<f32>,
         cancel: &CancellationToken,
     ) -> Result<Measurement, EngineError>;
+
+    /// Decodes `input` to 48 kHz stereo 32-bit float WAV on stdout (`03` §4.1),
+    /// streaming bytes as they arrive without buffering the whole file.
+    /// Uses the same process control, cancellation, and [`SpawnObserver`]
+    /// tracking as [`Engine::measure`].
+    async fn decode(
+        &self,
+        _input: &Path,
+        _cancel: &CancellationToken,
+    ) -> Result<DecodeHandle, EngineError> {
+        Err(EngineError::Spawn(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "decode is not implemented for this engine",
+        )))
+    }
 
     /// Launch check: the binaries are executables of this OS (and, where
     /// configured, the pinned build), both run and are

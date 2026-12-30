@@ -6,7 +6,7 @@ crates by other authors. Their licence notices follow, grouped by licence
 text; each group lists the crates (name and version) it covers.
 
 Most crates publish their licence file, and their own text is reproduced
-here. 49 crates (52 crate versions) publish no licence file: they are
+here. 54 crates (57 crate versions) publish no licence file: they are
 listed with the standard text of the licence they declare, together with
 the authors and repository named in their manifest.
 
@@ -17,12 +17,12 @@ This file is generated from Cargo.lock by cargo-about (about.toml) and
 .github/scripts/third-party-licenses.py, for the crates linked on
 x86_64 Linux, x86_64 Windows and macOS (arm64 and x86_64).
 
-Crates: 560 (594 crate versions), plus the Rust standard library.
+Crates: 587 (627 crate versions), plus the Rust standard library.
 Licences, with the number of crate versions under each (a crate counts
 under every licence whose text it ships, and a crate that offers a choice
 of licences counts under the one used here):
-  MIT License (MIT): 521
-  Apache License 2.0 (Apache-2.0): 32
+  MIT License (MIT): 552
+  Apache License 2.0 (Apache-2.0): 34
   Unicode License v3 (Unicode-3.0): 23
   BSD 3-Clause "New" or "Revised" License (BSD-3-Clause): 7
   ISC License (ISC): 4
@@ -298,6 +298,7 @@ Used by:
 Apache License 2.0 (Apache-2.0)
 Used by:
   - codespan-reporting 0.13.1
+  - cpal 0.18.2
   - self_cell 1.3.0
   - unicode-linebreak 0.1.5
 
@@ -506,6 +507,7 @@ Used by:
 --------------------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
 Used by:
+  - audio-codec-algorithms 0.8.1
   - ryu 1.0.23
 
                               Apache License
@@ -2260,10 +2262,18 @@ Used by:
   - windows-result 0.4.1
   - windows-strings 0.5.1
   - windows-sys 0.101.0
+  - windows-sys 0.48.0
+  - windows-sys 0.52.0
   - windows-sys 0.61.2
+  - windows-targets 0.48.5
+  - windows-targets 0.52.6
   - windows-threading 0.2.1
   - windows-version 0.1.7
   - windows 0.62.2
+  - windows_x86_64_gnu 0.48.5
+  - windows_x86_64_gnu 0.52.6
+  - windows_x86_64_msvc 0.48.5
+  - windows_x86_64_msvc 0.52.6
 
     MIT License
 
@@ -3092,6 +3102,32 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - ebur128 0.1.11
+
+Copyright (c) 2011 Jan Kokemüller
+Copyright (c) 2020 Sebastian Dröge <sebastian@centricular.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
   - core-foundation-sys 0.8.7
   - core-foundation 0.10.1
   - core-graphics-types 0.2.0
@@ -3283,6 +3319,37 @@ Used by:
   - errno 0.3.15
 
 Copyright (c) 2014 Chris Wong
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - primal-check 0.3.4
+
+Copyright (c) 2014 Huon Wilson
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3528,6 +3595,7 @@ THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - coreaudio-rs 0.14.2
   - either 1.19.0
   - itertools 0.11.0
   - itertools 0.14.0
@@ -3777,6 +3845,32 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - rustfft 6.4.1
+  - strength_reduce 0.2.4
+
+Copyright (c) 2015 The RustFFT Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 --------------------------------------------------------------------------------
 MIT License (MIT)
@@ -5711,6 +5805,31 @@ THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - rubato 5.1.1
+
+Copyright (c) 2020 Henrik Enquist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
   - document-features 0.2.12
 
 Copyright (c) 2020 Olivier Goffart <ogoffart@sixtyfps.io>
@@ -5991,6 +6110,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - transpose 0.2.3
+
+Copyright (c) 2022 The transpose Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
 MIT License (MIT)
@@ -6278,14 +6428,14 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  - zbus 5.19.0
-  - zbus 6.5.0
-  - zbus_macros 5.19.0
-  - zbus_macros 6.5.0
+  - zbus 5.19.2
+  - zbus 6.10.0
+  - zbus_macros 5.19.2
+  - zbus_macros 6.11.0
   - zbus_names 4.3.5
-  - zbus_utils 6.1.0
+  - zbus_utils 6.2.1
   - zbus_xml 5.2.1
-  - zvariant 5.15.1
+  - zvariant 5.15.2
   - zvariant_derive 5.15.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -6317,6 +6467,31 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - windowfunctions 0.1.1
+
+Copyright (c) 2025 Henrik Enquist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
   - ctutils 0.4.9
 
 Copyright (c) 2025-2026 The RustCrypto Project Developers
@@ -6344,6 +6519,33 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - audioadapter-buffers 5.2.0
+  - audioadapter-sample 5.2.0
+  - audioadapter 5.0.0
+
+Copyright (c) 2026 Henrik Enquist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 --------------------------------------------------------------------------------
 MIT License (MIT)
@@ -6411,7 +6613,39 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  - zruntime 0.2.4
+  - zocket 0.2.3
+  - zocket 0.3.0
+
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - zruntime 0.3.1
 
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
 
@@ -6439,9 +6673,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
@@ -6995,6 +7230,33 @@ Redistributions of this Work must include all inherited and new license notices,
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - alsa 0.11.0
+
+MIT License
+
+Copyright (c) 2015-2021 David Henningsson, and other contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
   - tauri-winrt-notification 0.8.1
 
 MIT License
@@ -7189,6 +7451,33 @@ Used by:
 MIT License
 
 Copyright (c) 2018 Wez Furlong
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - alsa-sys 0.4.0
+
+MIT License
+
+Copyright (c) 2018 diwic
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -7432,6 +7721,33 @@ Used by:
 MIT License
 
 Copyright (c) 2020 Bilal Elmoussaoui
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
+  - realfft 3.5.1
+
+MIT License
+
+Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -7725,6 +8041,33 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
+  - visibility 0.1.1
+
+MIT License
+
+Copyright (c) 2024 Daniel Henry-Mantilla
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+Used by:
   - core_maths 0.1.1
 
 MIT License
@@ -7823,6 +8166,8 @@ Used by:
   - accesskit_unix 0.22.1
   - accesskit_windows 0.34.0
   - block2 0.6.2
+  - dasp_frame 0.11.0
+  - dasp_sample 0.11.0
   - dispatch2 0.3.1
   - harfrust 0.5.2
   - lyon_geom 1.0.20
@@ -7832,7 +8177,10 @@ Used by:
   - objc-sys 0.3.5
   - objc2-app-kit 0.2.2
   - objc2-app-kit 0.3.2
+  - objc2-audio-toolbox 0.3.2
   - objc2-cloud-kit 0.3.2
+  - objc2-core-audio-types 0.3.2
+  - objc2-core-audio 0.3.2
   - objc2-core-data 0.3.2
   - objc2-core-foundation 0.3.2
   - objc2-core-graphics 0.3.2
@@ -7875,6 +8223,8 @@ crate's manifest:
   - accesskit_unix 0.22.1: The AccessKit contributors (https://github.com/AccessKit/accesskit)
   - accesskit_windows 0.34.0: The AccessKit contributors (https://github.com/AccessKit/accesskit)
   - block2 0.6.2: Mads Marquart <mads@marquart.dk> (https://github.com/madsmtm/objc2)
+  - dasp_frame 0.11.0: mitchmindtree <mitchell.nordine@gmail.com> (https://github.com/rustaudio/dasp.git)
+  - dasp_sample 0.11.0: mitchmindtree <mitchell.nordine@gmail.com> (https://github.com/rustaudio/sample.git)
   - dispatch2 0.3.1: Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone> (https://github.com/madsmtm/objc2)
   - harfrust 0.5.2: the crate's authors (https://github.com/harfbuzz/harfrust)
   - lyon_geom 1.0.20: Nicolas Silva <nical@fastmail.com> (https://github.com/nical/lyon)
@@ -7884,7 +8234,10 @@ crate's manifest:
   - objc-sys 0.3.5: Mads Marquart <mads@marquart.dk> (https://github.com/madsmtm/objc2)
   - objc2-app-kit 0.2.2: the crate's authors (https://github.com/madsmtm/objc2)
   - objc2-app-kit 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
+  - objc2-audio-toolbox 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
   - objc2-cloud-kit 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
+  - objc2-core-audio-types 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
+  - objc2-core-audio 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
   - objc2-core-data 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
   - objc2-core-foundation 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
   - objc2-core-graphics 0.3.2: the crate's authors (https://github.com/madsmtm/objc2)
@@ -8331,6 +8684,7 @@ Used by:
   - quote 1.0.47
   - ref-cast-impl 1.0.27
   - ref-cast 1.0.27
+  - rtrb 0.4.1
   - rustc-hash 1.1.0
   - rustix 1.1.6
   - rustversion 1.0.23
@@ -8358,7 +8712,7 @@ Used by:
   - zbus-lockstep 0.5.2
   - zed-font-kit 0.3.0
   - zmij 1.0.23
-  - zvariant_utils 4.2.0
+  - zvariant_utils 4.2.1
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

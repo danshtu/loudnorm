@@ -4,10 +4,10 @@
 # repository root:  cargo packager -c app/packaging/macos.toml
 # Paths are relative to this file.
 name = "loudnorm"
-product-name = "Loudnorm"
+product-name = "Loudnorm Live"
 version = "0.1.0"
 identifier = "io.github.danshtu.loudnorm"
-description = "Make audio files a consistent loudness"
+description = "Live-event audio launcher, leveler, and waveform guide"
 authors = ["Loudnorm"]
 category = "Music"
 formats = ["dmg"]
@@ -28,6 +28,8 @@ resources = [
 [macos]
 # The spike's minimum; the engine itself needs macOS 11 (D-23).
 minimum-system-version = "13.0"
+# Declares the .loudnormset UTI package so Finder displays sets as one file (`03` §5).
+info-plist-path = "Info.plist"
 # D-10: ad-hoc signature for the bundle and the engine (no paid account).
 # CI retries without this line if ad-hoc signing fails.
 signing-identity = "-"

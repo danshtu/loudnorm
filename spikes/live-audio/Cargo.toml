@@ -1,0 +1,12 @@
+[package]
+name = "live-audio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+cpal = "=0.18.2"
+crossterm = "0.28"
+rtrb = "0.4.1"

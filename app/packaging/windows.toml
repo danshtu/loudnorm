@@ -4,10 +4,10 @@
 # runs, from the repository root:  cargo packager -c app/packaging/windows.toml
 # Paths are relative to this file.
 name = "loudnorm"
-product-name = "Loudnorm"
+product-name = "Loudnorm Live"
 version = "0.1.0"
 identifier = "io.github.danshtu.loudnorm"
-description = "Make audio files a consistent loudness"
+description = "Live-event audio launcher, leveler, and waveform guide"
 authors = ["Loudnorm"]
 category = "Music"
 formats = ["nsis"]

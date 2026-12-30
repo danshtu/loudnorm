@@ -5,10 +5,10 @@
 # Paths are relative to this file. NO_STRIP: linuxdeploy's bundled strip
 # fails on newer system libraries (.relr.dyn), as the spike found.
 name = "loudnorm"
-product-name = "Loudnorm"
+product-name = "Loudnorm Live"
 version = "0.1.0"
 identifier = "io.github.danshtu.loudnorm"
-description = "Make audio files a consistent loudness"
+description = "Live-event audio launcher, leveler, and waveform guide"
 authors = ["Loudnorm"]
 category = "Music"
 formats = ["deb", "appimage"]
@@ -34,6 +34,7 @@ files = { "../../engine/bin/x86_64-unknown-linux-gnu/ffmpeg" = "/usr/lib/loudnor
 # GPUI/wgpu: libwayland-client (Wayland sessions) and EGL or Vulkan. The
 # engine is static (D-23) and needs nothing.
 depends = [
+    "libasound2t64 | libasound2",
     "libxcb1",
     "libxkbcommon0",
     "libxkbcommon-x11-0",

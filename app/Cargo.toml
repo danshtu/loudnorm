@@ -1,6 +1,6 @@
 [package]
 name = "loudnorm-app"
-description = "Loudnorm: the desktop app (GPUI interface over loudnorm-core)"
+description = "Loudnorm Live: live-event audio launcher, leveler, and waveform guide (GPUI)"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -15,45 +15,16 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-loudnorm-core = { path = "../crates/loudnorm-core" }
-# UI (D-12, updated for official gpui): exact pins, bumped only deliberately.
-# gpui-kit 1.0.0 is Longbridge's component library plus a facade over GPUI;
-# its default feature set pulls official `gpui =0.3.0` and `gpui_platform =0.3.0`
-# (from zed-industries/gpui) with both Wayland and X11 enabled. `gpui` is
-# listed only to pin it here as well; the code reaches GPUI through `gpui_kit`.
-# The `gpui-fast` fork feature stays off.
+directories = "6.0.0"
+dunce = "=1.0.5"
 gpui-kit = "=1.0.0"
 gpui-pin = { package = "gpui", version = "=0.3.0", default-features = false }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
-# Paths without the Windows `\\?\` verbatim prefix.
-dunce = "=1.0.5"
+image = { version = "0.25.10", default-features = false }
 log = "0.4"
-# The app data dir for the instance lock and the crash journal (same crate
-# and version core uses for the settings dir, D-11).
-directories = "6.0.0"
-# GPUI's own URI-list parsing, reproduced exactly for X11 drops
-# (platform::complete_drop). The version GPUI already uses.
-url = "2.5.9"
-
-# Startup guard: probe the Wayland compositor for wl_seat before GPUI
-# connects (GPUI panics without one). The version GPUI already pulls in.
-[target.'cfg(target_os = "linux")'.dependencies]
-wayland-client = "=0.31.15"
-# X11 drops: GPUI reads only the first 4 KB of the dropped URI list; the app
-# reads the rest from the same window property (platform::x11_drop). Both
-# are the versions GPUI already uses.
-x11rb = "0.13.2"
-raw-window-handle = "0.6.2"
-
-# macOS: asking for notification permission before the first batch ends
-# (notify.rs). The versions GPUI's macOS backend already uses.
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6.2"
-objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter"] }
+loudnorm-core = { path = "../crates/loudnorm-core" }
+loudnorm-live = { path = "../crates/loudnorm-live" }
+smallvec = "1.16.6"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-# Headless GPUI window tests (the drop-after-key-press regression test).
-# Dev-only: release builds do not get the test-support feature.
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }

@@ -4,6 +4,8 @@ One brief per phase or track. The lead agent writes them; workers follow them. T
 
 ## Rules for every worker
 
+**Loudnorm Live phases (L1–L8):** read `docs/02` to `docs/05` instead of the handoff (`00`). For Live they win wherever the two disagree. The batch app's rules in `00` §4.5 about what is out of scope don't apply.
+
 1. **Read first:** your brief, `docs/00-agent-handoff.md` §2 and §5, and the build plan sections your brief names. If the brief and the handoff conflict, the handoff wins. Stop and report the conflict instead of guessing.
 2. **Stay in scope.** Only touch the paths your brief lists. Do not change the frozen interfaces in build plan §3 without asking the lead. Nothing from handoff §4.5 (out of scope) goes in.
 3. **Toolchain:** run `source ~/.cargo/env` first if `cargo` is not on `PATH`. Use `cargo nextest run` for tests. If a system package is missing and needs `sudo`, stop and report the exact package names. Do not try to install them.

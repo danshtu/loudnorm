@@ -87,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev libasound2-dev \
             xvfb mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri weston \
             imagemagick fonts-noto-cjk x11-utils
       - name: Engine (fetched and verified against engine.lock.toml)
@@ -385,7 +385,7 @@ jobs:
         run: |
           dmg=$(ls target/packages/*.dmg)
           hdiutil attach "$dmg" -nobrowse -mountpoint /Volumes/loudnorm
-          app="/Volumes/loudnorm/Loudnorm.app"
+          app="/Volumes/loudnorm/Loudnorm Live.app"
           {
             echo "## sizes (bytes)"
             stat -f '%z %N' "target/$TARGET/release/loudnorm" "$dmg"
@@ -413,14 +413,14 @@ jobs:
             h=$(shasum -a 256 < "$app/Contents/MacOS/$b" | cut -c1-64)
             pinned=$(shasum -a 256 < "engine/bin/$TARGET/$b" | cut -c1-64)
             if [ "$h" = "$pinned" ]; then status=pinned; else status="signed; pinned build before signing: $pinned"; fi
-            echo "macos-$want Loudnorm.app/Contents/MacOS/$b $h $status"
+            echo "macos-$want Loudnorm Live.app/Contents/MacOS/$b $h $status"
           done > "$OUT/engine-sha256-macos-$want.txt"
           cat "$OUT/engine-sha256-macos-$want.txt"
           cp -R "$app" "$RUNNER_TEMP/"
           hdiutil detach /Volumes/loudnorm
       - name: Launch from the bundle (runner as-is; x86_64 under Rosetta)
         run: |
-          bin="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/loudnorm"
+          bin="$RUNNER_TEMP/Loudnorm Live.app/Contents/MacOS/loudnorm"
           "$bin" --exit-after 30 > "$OUT/macos.log" 2>&1 &
           pid=$!
           sleep 15
@@ -436,8 +436,8 @@ jobs:
           cp "$HOME/Library/Application Support/io.github.danshtu.loudnorm/logs/loudnorm.log" "$OUT/macos-loudnorm.log" || true
       - name: The packaged (signed) engine processes audio (§7 acceptance tests)
         run: |
-          export LOUDNORM_FFMPEG="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffmpeg"
-          export LOUDNORM_FFPROBE="$RUNNER_TEMP/Loudnorm.app/Contents/MacOS/ffprobe"
+          export LOUDNORM_FFMPEG="$RUNNER_TEMP/Loudnorm Live.app/Contents/MacOS/ffmpeg"
+          export LOUDNORM_FFPROBE="$RUNNER_TEMP/Loudnorm Live.app/Contents/MacOS/ffprobe"
           $ACCEPTANCE 2>&1 | tee "$OUT/macos-acceptance-packaged.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

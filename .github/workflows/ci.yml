@@ -1,12 +1,6 @@
 name: CI
 
 on:
-  push:
-    # Every branch and every tag except release tags: release.yml builds and
-    # tests those (a branch filter is needed, or tags-ignore alone would stop
-    # branch pushes).
-    branches: ["**"]
-    tags-ignore: ["v*"]
   pull_request:
     branches: [dev, master]
 
@@ -21,8 +15,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # fmt, clippy and tests on Linux. Runs for pushes and for PRs; on PRs the
-  # macOS/Windows jobs wait for it.
+  # fmt, clippy and tests on Linux. The macOS/Windows and long acceptance jobs
+  # wait for this job to pass first.
   linux:
     runs-on: ubuntu-latest
     # The app (GPUI) is most of the build.
@@ -34,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev libasound2-dev
       - id: tc
         shell: bash
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
@@ -66,9 +60,8 @@ jobs:
           retention-days: 14
           path: acceptance.log
 
-  # PRs only, and only after Linux passes (macOS minutes bill at 10x).
+  # Runs only after Linux passes (macOS minutes bill at 10x).
   other-os:
-    if: github.event_name == 'pull_request'
     needs: linux
     strategy:
       fail-fast: false
@@ -108,10 +101,9 @@ jobs:
           path: acceptance.log
 
   # The 3-hour acceptance file (§7 "a file several hours long"): about six
-  # minutes, so it is #[ignore]d in the jobs above and runs here, on Linux,
-  # for PRs. The 10-minute version runs in every job.
+  # minutes, so it is #[ignore]d in the jobs above and runs here on Linux.
+  # The 10-minute version runs in every job.
   acceptance-long:
-    if: github.event_name == 'pull_request'
     needs: linux
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -146,11 +138,9 @@ jobs:
           path: three-hour.log
 
   # The queue tests (fake engine) and the instance lock under ThreadSanitizer.
-  # Linux only, once per commit (push only). Needs nightly for
-  # -Zsanitizer and -Zbuild-std (std itself must be instrumented); the
-  # nightly is pinned so the job does not break on its own.
+  # Linux only. Needs nightly for -Zsanitizer and -Zbuild-std (std itself must
+  # be instrumented); the nightly is pinned so the job does not break on its own.
   tsan:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -190,9 +180,7 @@ jobs:
           tool: cargo-about@0.9.3
       - run: .github/scripts/third-party-licenses.sh --check
 
-  # Once per commit (push only).
   deny:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

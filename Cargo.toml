@@ -14,6 +14,11 @@ license = "LicenseRef-Loudnorm-Proprietary"
 # Drop symbols too (release builds already drop debug info by default).
 strip = true
 
+# Optimize pure-Rust EBU R128 DSP even in dev/test builds so 5-minute analysis
+# stays well under 5 s during `cargo nextest run`.
+[profile.dev.package.ebur128]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "warn"
 

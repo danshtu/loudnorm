@@ -741,6 +741,7 @@ async fn unusual_file_names_work() {
     let Some(engine) = engine() else { return };
     let dir = tempfile::tempdir().unwrap();
     let ctx = PipelineCtx::without_journal();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut names: Vec<std::ffi::OsString> = [
         "with spaces  and  more.wav",
         "日本語の曲.wav",
