@@ -779,6 +779,40 @@ impl LiveApp {
                             .child("Hear the next song in headphones first. Needs a second output, such as the headphone jack."),
                     ),
             )
+            // 8. Diagnostic log file
+            .when_some(self.backend.log_reveal_path(), |d, log_path| {
+                d.child(
+                    div()
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(rgba(0xFFFFFF14))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(self.menu_action_row(
+                            "settings-show-logs",
+                            if cfg!(target_os = "macos") {
+                                "Show logs in Finder"
+                            } else {
+                                "Show logs in file manager"
+                            },
+                            "",
+                            cx.listener(move |this, _, window, cx| {
+                                platform::reveal_in_file_manager(&log_path);
+                                this.close_popovers();
+                                this.focus_root(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .text_size(px(11.))
+                                .text_color(text_popover())
+                                .child("Rotating local log (max 2 MB) for troubleshooting live playback."),
+                        ),
+                )
+            })
     }
 
     fn render_song_menu(

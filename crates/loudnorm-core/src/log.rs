@@ -149,6 +149,7 @@ fn filter(ours: Level) -> Targets {
         .with_target("loudnorm", ours)
         .with_target("loudnorm_core", ours)
         .with_target("loudnorm_app", ours)
+        .with_target("loudnorm_live", ours)
         .with_default(Level::WARN)
 }
 
@@ -344,5 +345,18 @@ Input #0, mp3, from '/music/My Song.mp3':
         let line = startup_line("9.9.9");
         assert!(line.starts_with("Loudnorm 9.9.9 on "), "{line}");
         assert!(line.ends_with(std::env::consts::ARCH));
+    }
+
+    #[test]
+    fn filter_enables_loudnorm_live_at_configured_level() {
+        let info = filter(Level::INFO);
+        assert!(info.would_enable("loudnorm_live::player", &Level::INFO));
+        assert!(info.would_enable("loudnorm_live::import", &Level::WARN));
+        assert!(!info.would_enable("loudnorm_live::player", &Level::DEBUG));
+        assert!(!info.would_enable("gpui::window", &Level::INFO));
+        assert!(info.would_enable("gpui::window", &Level::WARN));
+
+        let debug = filter(Level::DEBUG);
+        assert!(debug.would_enable("loudnorm_live::player", &Level::DEBUG));
     }
 }

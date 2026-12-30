@@ -33,20 +33,21 @@ actions!(
     ]
 );
 
-fn init_logging() {
+fn init_logging() -> Option<PathBuf> {
     let dir = platform::data_dir().map(|d| loudnorm_core::log::dir_in(&d));
-    let _ = loudnorm_core::log::init(dir.as_deref());
+    loudnorm_core::log::init(dir.as_deref())
 }
 
 fn main() {
     let started = Instant::now();
-    init_logging();
+    let log_path = init_logging();
     log::info!(
-        "Loudnorm {} on {} {}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
+        "{}",
+        loudnorm_core::log::startup_line(env!("CARGO_PKG_VERSION"))
     );
+    if let Some(ref path) = log_path {
+        log::info!("log file: {}", path.display());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exit_after = args
         .iter()
@@ -61,7 +62,7 @@ fn main() {
         .map(PathBuf::from)
         .find(|p| p.extension().is_some_and(|e| e == "loudnormset") && p.is_dir());
 
-    let launch = LiveBackend::launch();
+    let launch = LiveBackend::launch(log_path);
 
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {

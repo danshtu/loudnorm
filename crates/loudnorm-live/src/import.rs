@@ -186,6 +186,13 @@ impl ImportQueue {
                 && let Ok(avail) = (state.config.free_space)(cache.dir())
                 && avail < state.config.min_free_bytes
             {
+                tracing::warn!(
+                    track = %track.0,
+                    path = %path.display(),
+                    avail_bytes = avail,
+                    min_free_bytes = state.config.min_free_bytes,
+                    "import skipped: not enough disk space"
+                );
                 {
                     let mut active = state.active_workers.lock().unwrap();
                     *active = active.saturating_sub(1);
@@ -232,12 +239,35 @@ impl ImportQueue {
 
             match result {
                 Ok(res) => {
+                    tracing::info!(
+                        track = %track.0,
+                        path = %path.display(),
+                        lufs = format_args!("{:.1}", res.analysis.integrated_lufs),
+                        true_peak_dbtp = format_args!("{:.1}", res.analysis.true_peak_dbtp),
+                        frames = res.analysis.frames,
+                        damaged = res.analysis.damaged,
+                        "import ready"
+                    );
                     let _ = events_tx.send(ImportEvent::Ready {
                         track,
                         analysis: res.analysis,
                     });
                 }
+                Err(ImportError::Cancelled) => {
+                    tracing::debug!(track = %track.0, path = %path.display(), "import cancelled");
+                    let _ = events_tx.send(ImportEvent::Failed {
+                        track,
+                        reason: ImportError::Cancelled,
+                    });
+                }
                 Err(reason) => {
+                    let detail = loudnorm_core::log::redact_detail(&reason.to_string());
+                    tracing::warn!(
+                        track = %track.0,
+                        path = %path.display(),
+                        error = %detail,
+                        "import failed"
+                    );
                     let _ = events_tx.send(ImportEvent::Failed { track, reason });
                 }
             }

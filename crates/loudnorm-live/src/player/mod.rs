@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -37,6 +37,39 @@ const PAUSE_FADE_MS: f64 = 10.0;
 const STOP_FADE_MS: f64 = 10.0;
 const CUT_FADE_MS: f64 = 30.0;
 const GAIN_RAMP_SECS: f64 = 0.5;
+const UNDERRUN_LOG_COOLDOWN: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Default)]
+struct UnderrunLogState {
+    last_logged_at: Option<Instant>,
+    suppressed: u64,
+}
+
+impl UnderrunLogState {
+    fn log(&mut self, which: Which, total_underruns: u64) {
+        let now = Instant::now();
+        let should_log = self
+            .last_logged_at
+            .is_none_or(|t| now.duration_since(t) >= UNDERRUN_LOG_COOLDOWN);
+        if should_log {
+            let suppressed = self.suppressed;
+            self.suppressed = 0;
+            self.last_logged_at = Some(now);
+            if suppressed > 0 {
+                tracing::warn!(
+                    which = ?which,
+                    total_underruns,
+                    suppressed_since_last = suppressed,
+                    "audio underrun"
+                );
+            } else {
+                tracing::warn!(which = ?which, total_underruns, "audio underrun");
+            }
+        } else {
+            self.suppressed += 1;
+        }
+    }
+}
 
 /// Atomic UI snapshot read each frame without locking or waiting on audio (`03` §3.5).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +138,8 @@ pub struct PlayerCore<O: Output> {
     /// When `true`, voices are loaded synchronously into their ring buffer instead of
     /// spawning a background reader thread (used for deterministic offline tests).
     sync_reader: bool,
+    main_underrun_log: UnderrunLogState,
+    preview_underrun_log: UnderrunLogState,
     events: Vec<PlayerEvent>,
 }
 
@@ -133,6 +168,8 @@ impl<O: Output> PlayerCore<O> {
             staged_follower: None,
             preloaded_heads: HashMap::new(),
             sync_reader: false,
+            main_underrun_log: UnderrunLogState::default(),
+            preview_underrun_log: UnderrunLogState::default(),
             events: Vec::new(),
         }
     }
@@ -251,8 +288,17 @@ impl<O: Output> PlayerCore<O> {
                 gain_db,
             } => {
                 let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate) else {
+                    tracing::warn!(track = %track.0, "launch ignored: no main output open");
                     return;
                 };
+                tracing::info!(
+                    track = %track.0,
+                    gain_db = format_args!("{gain_db:+.1}"),
+                    crossfade_ms = self.crossfade.as_millis() as u64,
+                    fade_in = self.fade_in,
+                    sample_rate = sr,
+                    "player launch"
+                );
                 let tag = self.alloc_tag(track.clone());
                 let voice =
                     self.build_voice(Which::Main, tag, &source, gain_db, Duration::ZERO, sr);
@@ -276,6 +322,7 @@ impl<O: Output> PlayerCore<O> {
                 let Some((track, source, gain_db)) = self.current_main.clone() else {
                     return;
                 };
+                tracing::info!(track = %track.0, to_ms = to.as_millis() as u64, "player jump");
                 if self.paused_recovery_pos.is_some() {
                     self.set_paused_recovery(Some(to));
                     return;
@@ -291,6 +338,7 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::Pause => {
+                tracing::info!("player pause");
                 if let Some(slot) = self.main_slot.as_mut() {
                     let fade_frames = ms_to_frames(PAUSE_FADE_MS, slot.info.sample_rate);
                     let _ = slot.cmd_tx.push(MixerCmd::Pause { fade_frames });
@@ -301,6 +349,12 @@ impl<O: Output> PlayerCore<O> {
                     if let Some((track, source, gain_db)) = self.current_main.clone()
                         && let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate)
                     {
+                        tracing::info!(
+                            track = %track.0,
+                            resume_at_ms = pos.as_millis() as u64,
+                            sample_rate = sr,
+                            "player resume after output recovery"
+                        );
                         self.set_paused_recovery(None);
                         let tag = self.alloc_tag(track);
                         let voice = self.build_voice(Which::Main, tag, &source, gain_db, pos, sr);
@@ -326,11 +380,16 @@ impl<O: Output> PlayerCore<O> {
                         }
                     }
                 } else if let Some(slot) = self.main_slot.as_mut() {
+                    tracing::info!("player resume");
                     let fade_frames = ms_to_frames(PAUSE_FADE_MS, slot.info.sample_rate);
                     let _ = slot.cmd_tx.push(MixerCmd::Resume { fade_frames });
                 }
             }
             Command::FadeOut => {
+                tracing::info!(
+                    fade_out_ms = self.fade_out.as_millis() as u64,
+                    "player fade out"
+                );
                 self.set_paused_recovery(None);
                 self.staged_follower = None;
                 if let Some(slot) = self.main_slot.as_mut() {
@@ -340,6 +399,7 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::Stop => {
+                tracing::info!("player stop");
                 self.set_paused_recovery(None);
                 self.current_main = None;
                 self.staged_follower = None;
@@ -349,6 +409,10 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::SetGain { gain_db } => {
+                tracing::info!(
+                    gain_db = format_args!("{gain_db:+.1}"),
+                    "player live gain ramp"
+                );
                 if let Some(cur) = self.current_main.as_mut() {
                     cur.2 = gain_db;
                 }
@@ -362,6 +426,11 @@ impl<O: Output> PlayerCore<O> {
             }
             Command::SetFollower(follower) => match follower {
                 Some(f) => {
+                    tracing::info!(
+                        track = %f.track.0,
+                        gain_db = format_args!("{:+.1}", f.gain_db),
+                        "player stage continue follower"
+                    );
                     self.staged_follower = Some((f.track.clone(), f.source.clone(), f.gain_db));
                     if let Some(sr) = self.main_slot.as_ref().map(|s| s.info.sample_rate) {
                         let tag = self.alloc_tag(f.track);
@@ -379,6 +448,7 @@ impl<O: Output> PlayerCore<O> {
                     }
                 }
                 None => {
+                    tracing::debug!("player clear continue follower");
                     self.staged_follower = None;
                     if let Some(slot) = self.main_slot.as_mut() {
                         let _ = slot.cmd_tx.push(MixerCmd::SetFollower(None));
@@ -395,6 +465,11 @@ impl<O: Output> PlayerCore<O> {
                 let Some(sr) = self.preview_slot.as_ref().map(|s| s.info.sample_rate) else {
                     return;
                 };
+                tracing::info!(
+                    track = %track.0,
+                    from_ms = from.as_millis() as u64,
+                    "player preview start"
+                );
                 let tag = self.alloc_tag(track);
                 let voice = self.build_voice(Which::Preview, tag, &source, gain_db, from, sr);
                 let fade = ms_to_frames(JUMP_FADE_MS, sr);
@@ -410,6 +485,7 @@ impl<O: Output> PlayerCore<O> {
                 }
             }
             Command::PreviewStop => {
+                tracing::debug!("player preview stop");
                 if let Some(slot) = self.preview_slot.as_mut() {
                     let fade_frames = ms_to_frames(STOP_FADE_MS, slot.info.sample_rate);
                     let _ = slot.cmd_tx.push(MixerCmd::Stop { fade_frames });
@@ -422,18 +498,18 @@ impl<O: Output> PlayerCore<O> {
     pub fn poll(&mut self) {
         // Main slot events & errors.
         let mut main_events = Vec::new();
-        let mut main_lost: Option<String> = None;
+        let mut main_lost: Option<(String, String)> = None;
         if let Some(slot) = self.main_slot.as_mut() {
             slot.poll_cleanup();
             while let Ok(ev) = slot.event_rx.pop() {
                 main_events.push(ev);
             }
             if let Ok(mut g) = slot.error_flag.lock()
-                && let Some(_err_msg) = g.take()
+                && let Some(err_msg) = g.take()
             {
                 let fade_frames = ms_to_frames(PAUSE_FADE_MS, slot.info.sample_rate);
                 let _ = slot.cmd_tx.push(MixerCmd::Pause { fade_frames });
-                main_lost = Some(slot.info.device_name.clone());
+                main_lost = Some((slot.info.device_name.clone(), err_msg));
             }
         }
         for ev in main_events {
@@ -448,6 +524,11 @@ impl<O: Output> PlayerCore<O> {
                         self.tag_to_track.get(&from).cloned(),
                         self.tag_to_track.get(&to).cloned(),
                     ) {
+                        tracing::info!(
+                            from = %from_t.0,
+                            to = %to_t.0,
+                            "track continued seamlessly"
+                        );
                         if let Some(st) = self.staged_follower.take() {
                             self.current_main = Some(st);
                         }
@@ -459,22 +540,32 @@ impl<O: Output> PlayerCore<O> {
                 }
                 MixerEvent::Ended { tag, reason } => {
                     if let Some(track) = self.tag_to_track.get(&tag).cloned() {
+                        tracing::info!(track = %track.0, reason = ?reason, "track ended");
                         self.events.push(PlayerEvent::Ended { track, why: reason });
                     }
                 }
                 MixerEvent::Underrun => {
+                    let total = self.main_atomics.underrun_count.load(Ordering::Relaxed);
+                    self.main_underrun_log.log(Which::Main, total);
                     self.events
                         .push(PlayerEvent::Underrun { which: Which::Main });
                 }
             }
         }
-        if let Some(name) = main_lost {
+        if let Some((name, err_msg)) = main_lost {
             // Preserve playback position, drop dead stream, and clear `main_id` so reopening
             // the same device when plugged back in succeeds (`03` §3.4 rule 3).
             if self.current_main.is_some() {
                 let pos = self.snapshot().main_position;
                 self.set_paused_recovery(Some(pos));
             }
+            tracing::warn!(
+                which = ?Which::Main,
+                device = %name,
+                error = %err_msg,
+                paused_at_ms = ?self.paused_recovery_pos.map(|d| d.as_millis() as u64),
+                "audio output disconnected"
+            );
             self.main_atomics.paused.store(true, Ordering::Relaxed);
             self.main_slot = None;
             self.main_id = None;
@@ -486,18 +577,18 @@ impl<O: Output> PlayerCore<O> {
 
         // Preview slot events & errors.
         let mut prev_events = Vec::new();
-        let mut prev_lost: Option<String> = None;
+        let mut prev_lost: Option<(String, String)> = None;
         if let Some(slot) = self.preview_slot.as_mut() {
             slot.poll_cleanup();
             while let Ok(ev) = slot.event_rx.pop() {
                 prev_events.push(ev);
             }
             if let Ok(mut g) = slot.error_flag.lock()
-                && let Some(_err_msg) = g.take()
+                && let Some(err_msg) = g.take()
             {
                 let fade_frames = ms_to_frames(STOP_FADE_MS, slot.info.sample_rate);
                 let _ = slot.cmd_tx.push(MixerCmd::Stop { fade_frames });
-                prev_lost = Some(slot.info.device_name.clone());
+                prev_lost = Some((slot.info.device_name.clone(), err_msg));
             }
         }
         for ev in prev_events {
@@ -508,6 +599,8 @@ impl<O: Output> PlayerCore<O> {
                     }
                 }
                 MixerEvent::Underrun => {
+                    let total = self.preview_atomics.underrun_count.load(Ordering::Relaxed);
+                    self.preview_underrun_log.log(Which::Preview, total);
                     self.events.push(PlayerEvent::Underrun {
                         which: Which::Preview,
                     });
@@ -515,7 +608,13 @@ impl<O: Output> PlayerCore<O> {
                 MixerEvent::Started { .. } | MixerEvent::Continued { .. } => {}
             }
         }
-        if let Some(name) = prev_lost {
+        if let Some((name, err_msg)) = prev_lost {
+            tracing::warn!(
+                which = ?Which::Preview,
+                device = %name,
+                error = %err_msg,
+                "audio output disconnected"
+            );
             self.preview_atomics.playing.store(false, Ordering::Relaxed);
             self.preview_slot = None;
             self.preview_id = None;
@@ -541,21 +640,26 @@ impl<O: Output> PlayerCore<O> {
 
     fn open_output(&mut self, which: Which, id: Option<OutputId>) {
         // Close existing stream first.
-        match which {
+        let was_open = match which {
             Which::Main => {
-                self.main_slot = None;
+                let had = self.main_slot.take().is_some();
                 self.main_id = id.clone();
                 self.main_atomics.playing.store(false, Ordering::Relaxed);
                 self.main_atomics.paused.store(false, Ordering::Relaxed);
+                had
             }
             Which::Preview => {
-                self.preview_slot = None;
+                let had = self.preview_slot.take().is_some();
                 self.preview_id = id.clone();
                 self.preview_atomics.playing.store(false, Ordering::Relaxed);
                 self.preview_atomics.paused.store(false, Ordering::Relaxed);
+                had
             }
-        }
+        };
         let Some(id) = id else {
+            if was_open {
+                tracing::info!(which = ?which, "audio output closed");
+            }
             return;
         };
 
@@ -603,6 +707,14 @@ impl<O: Output> PlayerCore<O> {
 
         match open_res {
             Ok((info, stream)) => {
+                tracing::info!(
+                    which = ?which,
+                    device = %info.device_name,
+                    id = %id.0,
+                    sample_rate = info.sample_rate,
+                    channels = info.channels,
+                    "audio output opened"
+                );
                 match which {
                     Which::Main => {
                         self.main_sample_rate
@@ -633,7 +745,13 @@ impl<O: Output> PlayerCore<O> {
                 }
                 self.events.push(PlayerEvent::OutputReady { which });
             }
-            Err(_) => {
+            Err(err) => {
+                tracing::error!(
+                    which = ?which,
+                    id = %id.0,
+                    error = %err,
+                    "failed to open audio output"
+                );
                 match which {
                     Which::Main => self.main_id = None,
                     Which::Preview => self.preview_id = None,
