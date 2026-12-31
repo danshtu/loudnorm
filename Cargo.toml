@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app", "xtask"]
+exclude = ["spikes"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+version = "0.1.0"
+# Placeholder; the owner picks the real licence later.
+license = "LicenseRef-Loudnorm-Proprietary"
+
+[profile.release]
+# Drop symbols too (release builds already drop debug info by default).
+strip = true
+
+# Optimize pure-Rust EBU R128 DSP even in dev/test builds so 5-minute analysis
+# stays well under 5 s during `cargo nextest run`.
+[profile.dev.package.ebur128]
+opt-level = 3
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

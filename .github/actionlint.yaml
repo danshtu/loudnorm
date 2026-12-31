@@ -1,0 +1,7 @@
+# actionlint configuration (run: actionlint .github/workflows/*.yml).
+self-hosted-runner:
+  # Not self-hosted: GitHub's Ubuntu 26.04 hosted image, newer than the
+  # label list built into actionlint. engine.yml pins it for the Windows
+  # cross-build (engine/LICENSES/README.md names its mingw-w64 versions).
+  labels:
+    - ubuntu-26.04
